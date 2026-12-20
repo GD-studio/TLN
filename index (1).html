@@ -1,0 +1,3385 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Транспорт Таллина — Карта и расписание (GTFS + OSM + Live GPS)</title>
+
+    <!-- PWA Manifest -->
+    <link rel="manifest" href="./manifest.json">
+
+    <!-- Шрифт Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+                    },
+                }
+            }
+        };
+    </script>
+
+    <!-- Leaflet.js (OpenStreetMap) -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+    <!-- JSZip для распаковки tallinn (1).zip -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" crossorigin=""></script>
+
+    <style>
+        html, body {
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            font-family: 'Inter', sans-serif;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* Гарантированные полноэкранные размеры карты */
+        #map {
+            position: fixed;
+            inset: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 1;
+            background: #e2e8f0;
+        }
+
+        /* Маркер транспорта со стрелкой направления */
+        .veh-wrap {
+            position: relative;
+            width: 36px;
+            height: 36px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+        }
+        .veh-arrow-ring {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            justify-content: center;
+            pointer-events: none;
+            will-change: transform;
+        }
+        .veh-arrow {
+            width: 0;
+            height: 0;
+            border-left: 5px solid transparent;
+            border-right: 5px solid transparent;
+            border-bottom: 9px solid currentColor;
+            margin-top: -5px;
+            filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.5));
+        }
+        .veh-badge {
+            position: relative;
+            z-index: 2;
+            min-width: 24px;
+            height: 24px;
+            padding: 0 5px;
+            border-radius: 9999px;
+            color: #ffffff;
+            font-weight: 700;
+            font-size: 11px;
+            line-height: 20px;
+            text-align: center;
+            border: 2px solid #ffffff;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.35);
+            transition: transform 0.15s ease, box-shadow 0.15s ease;
+            white-space: nowrap;
+        }
+        .veh-wrap.is-sim .veh-badge {
+            border-style: dashed;
+            border-color: #fde68a;
+        }
+        .veh-wrap:hover .veh-badge,
+        .veh-wrap.is-selected .veh-badge {
+            transform: scale(1.22);
+            box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.95), 0 4px 14px rgba(15, 23, 42, 0.45);
+        }
+
+        /* Подписи остановок на зуме >= 15 */
+        .stop-label {
+            background: rgba(255, 255, 255, 0.95);
+            color: #0f172a;
+            border: 1px solid rgba(148, 163, 184, 0.65);
+            border-radius: 6px;
+            padding: 1px 6px;
+            font-size: 10px;
+            font-weight: 600;
+            white-space: nowrap;
+            box-shadow: 0 1px 4px rgba(15, 23, 42, 0.18);
+            pointer-events: none;
+            transform: translate(-50%, -145%);
+        }
+        .stop-label-code {
+            color: #64748b;
+            font-weight: 500;
+            margin-left: 3px;
+            font-size: 9px;
+        }
+        .dark-map .stop-label {
+            background: rgba(15, 23, 42, 0.92);
+            color: #f8fafc;
+            border-color: rgba(71, 85, 105, 0.85);
+        }
+        .dark-map .stop-label-code {
+            color: #94a3b8;
+        }
+
+        /* Тонкий скроллбар */
+        .custom-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+        .custom-scroll::-webkit-scrollbar-track { background: transparent; }
+        .custom-scroll::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.5); border-radius: 9999px; }
+        .custom-scroll::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.75); }
+
+        @keyframes pulse-ring {
+            0% { transform: scale(0.8); opacity: 0.9; }
+            100% { transform: scale(2.3); opacity: 0; }
+        }
+        .live-pulse::before {
+            content: '';
+            position: absolute;
+            inset: 0;
+            border-radius: 9999px;
+            background: inherit;
+            animation: pulse-ring 1.8s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+        }
+
+        /* =========================================================
+         * СТИЛЬ LIQUID GLASS («ЖИДКОЕ СТЕКЛО»)
+         * ========================================================= */
+        .liquid-glass {
+            background: rgba(255, 255, 255, 0.56);
+            backdrop-filter: blur(22px) saturate(185%);
+            -webkit-backdrop-filter: blur(22px) saturate(185%);
+            border: 1px solid rgba(255, 255, 255, 0.52);
+            box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.72), 0 10px 32px rgba(15, 23, 42, 0.14);
+        }
+
+        .liquid-glass-strong {
+            background: rgba(255, 255, 255, 0.74);
+            backdrop-filter: blur(26px) saturate(190%);
+            -webkit-backdrop-filter: blur(26px) saturate(190%);
+            border: 1px solid rgba(255, 255, 255, 0.58);
+            box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.8), 0 14px 40px rgba(15, 23, 42, 0.18);
+        }
+
+        .liquid-pill {
+            border-radius: 9999px;
+            background: rgba(255, 255, 255, 0.55);
+            border: 1px solid rgba(255, 255, 255, 0.58);
+            box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.75), 0 2px 8px rgba(15, 23, 42, 0.08);
+            transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, box-shadow 0.2s ease;
+        }
+        .liquid-pill:hover {
+            transform: translateY(-1px);
+            background: rgba(255, 255, 255, 0.82);
+        }
+        .liquid-pill:active {
+            transform: scale(0.95);
+        }
+
+        .liquid-btn-active {
+            border-radius: 9999px;
+            background: linear-gradient(135deg, rgba(37, 99, 235, 0.92), rgba(79, 70, 229, 0.88));
+            color: #ffffff !important;
+            border: 1px solid rgba(255, 255, 255, 0.45);
+            box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.55), 0 6px 18px rgba(37, 99, 235, 0.32);
+            transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
+        }
+        .liquid-btn-active:active {
+            transform: scale(0.95);
+        }
+
+        .liquid-input {
+            background: rgba(255, 255, 255, 0.58);
+            border: 1px solid rgba(255, 255, 255, 0.62);
+            box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06);
+            transition: background-color 0.2s ease, box-shadow 0.2s ease;
+        }
+        .liquid-input:focus {
+            background: rgba(255, 255, 255, 0.92);
+        }
+
+        /* Адаптация Liquid Glass для тёмного слоя карты */
+        body.dark-theme .liquid-glass {
+            background: rgba(15, 23, 42, 0.62);
+            border-color: rgba(255, 255, 255, 0.16);
+            box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.18), 0 12px 32px rgba(0, 0, 0, 0.45);
+            color: #f8fafc;
+        }
+        body.dark-theme .liquid-glass-strong {
+            background: rgba(15, 23, 42, 0.80);
+            border-color: rgba(255, 255, 255, 0.18);
+            box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.2), 0 16px 44px rgba(0, 0, 0, 0.55);
+            color: #f8fafc;
+        }
+        body.dark-theme .liquid-pill {
+            background: rgba(30, 41, 59, 0.65);
+            border-color: rgba(255, 255, 255, 0.16);
+            box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.14), 0 2px 10px rgba(0, 0, 0, 0.35);
+            color: #f1f5f9;
+        }
+        body.dark-theme .liquid-pill:hover {
+            background: rgba(51, 65, 85, 0.82);
+        }
+        body.dark-theme .liquid-input {
+            background: rgba(30, 41, 59, 0.65);
+            border-color: rgba(255, 255, 255, 0.16);
+            color: #f8fafc;
+        }
+        body.dark-theme .liquid-input::placeholder {
+            color: #94a3b8;
+        }
+        body.dark-theme #topStatusText,
+        body.dark-theme #sidebar h1 {
+            color: #f8fafc;
+        }
+        body.dark-theme #sidebarSubtitle {
+            color: #cbd5e1;
+        }
+
+        /* Корректный блок кода без обрезки символов слева и справа */
+        .code-block-pre {
+            display: block;
+            width: 100%;
+            max-width: 100%;
+            box-sizing: border-box;
+            margin: 0;
+            padding: 14px 16px;
+            overflow-x: auto;
+            white-space: pre;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+            font-size: 12px;
+            line-height: 1.55;
+            -webkit-overflow-scrolling: touch;
+            tab-size: 4;
+            text-indent: 0;
+        }
+
+        /* Модальные окна с безопасной высотой и внутренним скроллом */
+        .modal-card {
+            max-height: 88dvh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .modal-body {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: auto;
+            padding-bottom: 28px;
+            -webkit-overflow-scrolling: touch;
+        }
+
+        /* Нижний стеклянный док карты с учётом safe-area */
+        #bottomDock {
+            bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+            transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+        }
+        #bottomDock.dock-hidden {
+            transform: translate(-50%, 120px);
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .leaflet-bottom.leaflet-right {
+            margin-bottom: 2px;
+            margin-right: 4px;
+        }
+        .leaflet-control-attribution {
+            font-size: 9px !important;
+            background: rgba(255, 255, 255, 0.55) !important;
+            backdrop-filter: blur(8px);
+            border-radius: 8px 0 0 0;
+            padding: 1px 6px !important;
+        }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-900 antialiased select-none">
+
+    <!-- Карта OpenStreetMap -->
+    <div id="map"></div>
+
+    <!-- Верхняя статусная панель (Liquid Glass) -->
+    <header class="fixed top-2.5 left-2.5 right-2.5 md:left-[388px] md:right-4 z-[1000] pointer-events-none flex flex-col gap-2">
+        <div class="pointer-events-auto liquid-glass rounded-[24px] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <!-- Левая часть: мобильное меню + статус GPS / расписания -->
+            <div class="flex items-center gap-2 min-w-0">
+                <button id="mobileMenuBtn" aria-label="Открыть меню"
+                    class="md:hidden p-2 liquid-pill text-slate-800">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h10"/>
+                    </svg>
+                </button>
+
+                <button id="statusPillBtn" title="Открыть диагностику GPS"
+                    class="flex items-center gap-2 min-w-0 px-3 py-1.5 rounded-full hover:bg-white/40 transition text-left">
+                    <span id="statusDot" class="w-2.5 h-2.5 rounded-full bg-amber-500 relative shrink-0"></span>
+                    <div id="topStatusText" class="text-xs font-semibold text-slate-900 truncate tabular-nums">
+                        Инициализация...
+                    </div>
+                </button>
+
+                <!-- Бейдж режима «По расписанию GTFS» -->
+                <span id="scheduleModeBadge" class="hidden px-2.5 py-0.5 rounded-full bg-orange-500/20 text-orange-900 border border-orange-400/50 text-[11px] font-bold shrink-0 backdrop-blur-md">
+                    По расписанию
+                </span>
+            </div>
+
+            <!-- Правая часть: переключатель режима, Загрузить ZIP, Источники, Диагностика GPS -->
+            <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+                <button id="toggleTrackingModeBtn" title="Переключить между Live GPS и расчётом по расписанию GTFS"
+                    class="px-3 py-1.5 liquid-pill text-orange-800 text-xs font-semibold flex items-center gap-1.5">
+                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                    </svg>
+                    <span id="toggleTrackingModeLabel">По расписанию GTFS</span>
+                </button>
+
+                <input id="gtfsFileInput" type="file" accept=".zip" class="hidden">
+                <button id="uploadZipBtn" title="Загрузить локальный GTFS-архив (.zip)"
+                    class="px-3 py-1.5 liquid-btn-active text-xs font-semibold flex items-center gap-1.5">
+                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
+                    </svg>
+                    <span class="hidden sm:inline">Загрузить ZIP</span>
+                </button>
+
+                <button id="openGpsDiagBtn" title="Диагностика Live GPS и CORS-прокси"
+                    class="px-3 py-1.5 liquid-pill text-slate-800 text-xs font-semibold flex items-center gap-1.5">
+                    <svg class="w-3.5 h-3.5 text-emerald-600 shrink-0" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0"/>
+                    </svg>
+                    <span class="hidden lg:inline">Диагностика GPS</span>
+                </button>
+
+                <button id="openSourcesBtn" title="Источники данных и кэш IndexedDB"
+                    class="px-3 py-1.5 liquid-pill text-slate-800 text-xs font-semibold flex items-center gap-1.5">
+                    <svg class="w-3.5 h-3.5 text-indigo-600 shrink-0" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4"/>
+                    </svg>
+                    <span class="hidden lg:inline">Источники</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Честный баннер, если Live GPS заблокирован по CORS -->
+        <div id="gpsCorsBanner" class="hidden pointer-events-auto liquid-glass !bg-amber-50/80 !border-amber-300/70 text-amber-950 rounded-[22px] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2 min-w-0">
+                <span class="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0"></span>
+                <span class="font-semibold">GPS недоступен (CORS)</span>
+                <span class="text-amber-900 hidden sm:inline truncate">— браузер заблокировал публичные прокси для gps.txt.</span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+                <button id="bannerEnableScheduleBtn" class="px-3 py-1 rounded-full bg-orange-600 hover:bg-orange-700 text-white font-semibold shadow-sm transition active:scale-95">
+                    Показать по расписанию GTFS
+                </button>
+                <button id="bannerDownloadProxyBtn" class="px-3 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shadow-sm transition active:scale-95">
+                    Скачать cors_proxy.py
+                </button>
+                <button id="bannerOpenDiagBtn" class="px-3 py-1 rounded-full bg-amber-200/80 hover:bg-amber-300 text-amber-950 font-semibold transition active:scale-95">
+                    Диагностика GPS
+                </button>
+            </div>
+        </div>
+
+        <!-- Прогресс-бар потокового парсера GTFS -->
+        <div id="gtfsProgressBanner" class="hidden pointer-events-auto liquid-glass rounded-[22px] px-3.5 py-2.5 space-y-1.5">
+            <div class="flex items-center justify-between text-xs gap-2">
+                <span id="gtfsProgressText" class="font-semibold text-slate-800 truncate">Подготовка архива...</span>
+                <span id="gtfsProgressPct" class="font-bold text-blue-600 tabular-nums shrink-0">0%</span>
+            </div>
+            <div class="w-full h-2 bg-slate-200/80 rounded-full overflow-hidden">
+                <div id="gtfsProgressBar" class="h-full bg-gradient-to-r from-blue-600 to-indigo-500 rounded-full transition-all duration-150" style="width: 0%"></div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Левая боковая панель (Liquid Glass) -->
+    <aside id="sidebar"
+        class="fixed top-0 left-0 bottom-0 md:top-2.5 md:left-2.5 md:bottom-2.5 w-[90vw] max-w-[368px] md:w-[368px] z-[1002] liquid-glass-strong md:rounded-[26px] flex flex-col transition-transform duration-300 -translate-x-full md:translate-x-0 overflow-hidden">
+
+        <!-- Шапка панели -->
+        <div class="p-3.5 border-b border-white/40 flex items-center justify-between gap-2 shrink-0">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <div class="w-9 h-9 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md shrink-0">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M8 6v6m8-6v6M4 10h16M5 18h14a2 2 0 002-2V7a4 4 0 00-4-4H7a4 4 0 00-4 4v9a2 2 0 002 2zm2 0v2m10-2v2"/>
+                    </svg>
+                </div>
+                <div class="min-w-0">
+                    <h1 class="font-bold text-slate-900 text-sm leading-tight truncate">Таллин Транспорт</h1>
+                    <p id="sidebarSubtitle" class="text-[11px] text-slate-600 truncate">Ожидание базы GTFS...</p>
+                </div>
+            </div>
+            <button id="closeSidebarBtn" aria-label="Закрыть панель" class="md:hidden p-2 liquid-pill text-slate-700">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+                </svg>
+            </button>
+        </div>
+
+        <!-- 3 главные вкладки -->
+        <div class="p-2 border-b border-white/40 grid grid-cols-3 gap-1.5 bg-white/25 shrink-0">
+            <button data-tab="routes" class="sidebar-tab-btn py-2 px-2 text-xs font-semibold liquid-btn-active">
+                Маршруты
+            </button>
+            <button data-tab="stops" class="sidebar-tab-btn py-2 px-2 rounded-full text-xs font-semibold text-slate-700 hover:bg-white/50 transition">
+                Остановки
+            </button>
+            <button data-tab="vehicles" class="sidebar-tab-btn py-2 px-2 rounded-full text-xs font-semibold text-slate-700 hover:bg-white/50 transition">
+                Транспорт
+            </button>
+        </div>
+
+        <!-- Карточка выбранного маршрута (поверх списка, с направлениями и остановками по порядку) -->
+        <div id="routeDetailPanel" class="hidden flex-1 flex flex-col min-h-0 bg-white/40">
+            <div class="p-3 bg-slate-900/90 backdrop-blur-md text-white shrink-0 space-y-2.5">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <span id="routeDetailBadge" class="px-2.5 py-1 rounded-full text-sm font-extrabold text-white shrink-0 shadow">4</span>
+                        <div class="min-w-0">
+                            <div id="routeDetailTitle" class="text-xs font-bold leading-snug truncate">Маршрут 4</div>
+                            <div id="routeDetailSub" class="text-[11px] text-slate-300 truncate">Трамвай</div>
+                        </div>
+                    </div>
+                    <button id="closeRouteDetailBtn" class="px-3 py-1 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-semibold shrink-0 transition">
+                        Назад
+                    </button>
+                </div>
+                <!-- Переключатель направлений (из directions.txt + trip_headsign) -->
+                <div id="routeDirectionsWrap" class="flex flex-col gap-1.5"></div>
+            </div>
+            <div class="px-3 py-2 bg-white/50 border-b border-white/50 flex items-center justify-between text-[11px] font-semibold text-slate-700 shrink-0">
+                <span id="routeStopsCountLabel">Остановки маршрута по порядку</span>
+                <span class="text-slate-500">Клик — табло</span>
+            </div>
+            <div id="routeStopsSeqList" class="flex-1 overflow-y-auto custom-scroll p-2.5 space-y-1"></div>
+        </div>
+
+        <!-- ВКЛАДКА 1: МАРШРУТЫ -->
+        <div id="tab-routes" class="tab-panel flex-1 flex flex-col min-h-0">
+            <div class="p-3 space-y-2.5 border-b border-white/40 shrink-0">
+                <div class="relative">
+                    <svg class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z"/>
+                    </svg>
+                    <input id="routesSearchInput" type="text" autocomplete="off" placeholder="Номер маршрута или конечная..."
+                        class="w-full pl-9 pr-3 py-2 text-xs liquid-input rounded-full outline-none focus:ring-2 focus:ring-blue-500 text-slate-900 placeholder:text-slate-500">
+                </div>
+                <!-- Фильтры по типу транспорта -->
+                <div class="flex flex-wrap gap-1.5" id="routeTypeFilters">
+                    <button data-cat="all" class="cat-filter-btn px-3 py-1 rounded-full text-[11px] font-semibold bg-slate-900 text-white shadow-sm transition">Все</button>
+                    <button data-cat="bus" class="cat-filter-btn px-3 py-1 rounded-full text-[11px] font-semibold bg-blue-500/15 text-blue-900 border border-blue-400/40 transition">Автобусы</button>
+                    <button data-cat="tram" class="cat-filter-btn px-3 py-1 rounded-full text-[11px] font-semibold bg-red-500/15 text-red-900 border border-red-400/40 transition">Трамваи</button>
+                    <button data-cat="trolley" class="cat-filter-btn px-3 py-1 rounded-full text-[11px] font-semibold bg-green-500/15 text-green-900 border border-green-400/40 transition">Троллейбусы</button>
+                    <button data-cat="night" class="cat-filter-btn px-3 py-1 rounded-full text-[11px] font-semibold bg-purple-500/15 text-purple-900 border border-purple-400/40 transition">Ночные</button>
+                </div>
+            </div>
+            <div id="routesList" class="flex-1 overflow-y-auto custom-scroll p-2.5 space-y-2">
+                <div class="text-xs text-slate-600 text-center py-10">Загрузите <span class="font-semibold">tallinn (1).zip</span> для просмотра маршрутов.</div>
+            </div>
+        </div>
+
+        <!-- ВКЛАДКА 2: ОСТАНОВКИ -->
+        <div id="tab-stops" class="tab-panel hidden flex-1 flex flex-col min-h-0">
+            <div class="p-3 border-b border-white/40 shrink-0">
+                <div class="relative">
+                    <svg class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z"/>
+                    </svg>
+                    <input id="stopsSearchInput" type="text" autocomplete="off" placeholder="Название остановки, код или stop_id..."
+                        class="w-full pl-9 pr-3 py-2 text-xs liquid-input rounded-full outline-none focus:ring-2 focus:ring-blue-500 text-slate-900 placeholder:text-slate-500">
+                </div>
+            </div>
+            <div id="stopsList" class="flex-1 overflow-y-auto custom-scroll p-2.5 space-y-1.5">
+                <div class="text-xs text-slate-600 text-center py-10">Загрузите <span class="font-semibold">tallinn (1).zip</span> для просмотра остановок.</div>
+            </div>
+        </div>
+
+        <!-- ВКЛАДКА 3: ТРАНСПОРТ НА КАРТЕ -->
+        <div id="tab-vehicles" class="tab-panel hidden flex-1 flex flex-col min-h-0">
+            <div class="p-3 space-y-2.5 border-b border-white/40 shrink-0">
+                <div class="relative">
+                    <svg class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z"/>
+                    </svg>
+                    <input id="vehiclesSearchInput" type="text" autocomplete="off" placeholder="Фильтр по номеру линии (4, 18, 31)..."
+                        class="w-full pl-9 pr-3 py-2 text-xs liquid-input rounded-full outline-none focus:ring-2 focus:ring-blue-500 text-slate-900 placeholder:text-slate-500">
+                </div>
+                <div class="flex flex-wrap gap-1.5" id="vehTypeFilters">
+                    <button data-vcat="all" class="vcat-filter-btn px-3 py-1 rounded-full text-[11px] font-semibold bg-slate-900 text-white shadow-sm transition">Все <span id="vcnt-all" class="opacity-80 ml-0.5">0</span></button>
+                    <button data-vcat="bus" class="vcat-filter-btn px-3 py-1 rounded-full text-[11px] font-semibold bg-blue-500/15 text-blue-900 border border-blue-400/40 transition">Авт. <span id="vcnt-bus" class="ml-0.5">0</span></button>
+                    <button data-vcat="tram" class="vcat-filter-btn px-3 py-1 rounded-full text-[11px] font-semibold bg-red-500/15 text-red-900 border border-red-400/40 transition">Трам. <span id="vcnt-tram" class="ml-0.5">0</span></button>
+                    <button data-vcat="trolley" class="vcat-filter-btn px-3 py-1 rounded-full text-[11px] font-semibold bg-green-500/15 text-green-900 border border-green-400/40 transition">Трол. <span id="vcnt-trolley" class="ml-0.5">0</span></button>
+                    <button data-vcat="night" class="vcat-filter-btn px-3 py-1 rounded-full text-[11px] font-semibold bg-purple-500/15 text-purple-900 border border-purple-400/40 transition">Ночн. <span id="vcnt-night" class="ml-0.5">0</span></button>
+                </div>
+            </div>
+            <div id="vehiclesList" class="flex-1 overflow-y-auto custom-scroll p-2.5 space-y-1.5">
+                <div class="text-xs text-slate-600 text-center py-10">Ожидание данных транспорта...</div>
+            </div>
+        </div>
+    </aside>
+
+    <!-- Затемнение для мобильной панели -->
+    <div id="mobileBackdrop" class="hidden md:hidden fixed inset-0 bg-slate-950/35 backdrop-blur-[3px] z-[1001]"></div>
+
+    <!-- НИЖНИЙ ПЛАВАЮЩИЙ СТЕКЛЯННЫЙ ДОК УПРАВЛЕНИЯ КАРТОЙ (Liquid Glass) -->
+    <nav id="bottomDock" aria-label="Управление картой"
+        class="fixed left-1/2 -translate-x-1/2 md:left-[calc(50%+188px)] z-[999] max-w-[calc(100vw-20px)] liquid-glass rounded-[28px] px-2.5 py-2 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
+
+        <!-- Группа 1: Масштаб и действия на карте -->
+        <div class="flex items-center gap-1.5">
+            <button id="zoomOutBtn" title="Отдалить" aria-label="Отдалить карту"
+                class="w-9 h-9 liquid-pill flex items-center justify-center text-slate-800 font-bold text-base">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14"/>
+                </svg>
+            </button>
+            <button id="zoomInBtn" title="Приблизить" aria-label="Приблизить карту"
+                class="w-9 h-9 liquid-pill flex items-center justify-center text-slate-800 font-bold text-base">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14"/>
+                </svg>
+            </button>
+
+            <span class="w-px h-5 bg-slate-400/35 mx-0.5"></span>
+
+            <button id="locateBtn" title="Моё местоположение" aria-label="Моё местоположение"
+                class="w-9 h-9 liquid-pill flex items-center justify-center text-slate-800">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 2v3m0 14v3m10-10h-3M5 12H2m15 0a5 5 0 11-10 0 5 5 0 0110 0z"/>
+                </svg>
+            </button>
+            <button id="centerBtn" title="Центр Таллина" aria-label="Возврат в центр Таллина"
+                class="w-9 h-9 liquid-pill flex items-center justify-center text-slate-800">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/>
+                </svg>
+            </button>
+            <button id="toggleStopsMapBtn" title="Скрыть / показать остановки на карте" aria-label="Переключить остановки"
+                class="w-9 h-9 liquid-btn-active flex items-center justify-center">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/>
+                </svg>
+            </button>
+        </div>
+
+        <span class="hidden sm:block w-px h-5 bg-slate-400/35"></span>
+
+        <!-- Группа 2: Переключатель слоёв карты OSM / Светлая / Тёмная -->
+        <div class="flex items-center gap-1 p-0.5 rounded-full bg-white/30 border border-white/40">
+            <button data-layer="osm" class="layer-btn px-3 py-1.5 text-[11px] font-semibold liquid-btn-active">OSM</button>
+            <button data-layer="light" class="layer-btn px-3 py-1.5 rounded-full text-[11px] font-semibold text-slate-800 hover:bg-white/60 transition">Светлая</button>
+            <button data-layer="dark" class="layer-btn px-3 py-1.5 rounded-full text-[11px] font-semibold text-slate-800 hover:bg-white/60 transition">Тёмная</button>
+        </div>
+    </nav>
+
+    <!-- Увеличенная карточка остановки (Liquid Glass) -->
+    <section id="stopDrawer"
+        class="hidden fixed bottom-0 left-0 right-0 md:bottom-4 md:left-auto md:right-4 md:w-[440px] max-h-[82dvh] md:max-h-[84dvh] z-[1003] liquid-glass-strong rounded-t-[28px] md:rounded-[26px] flex flex-col overflow-hidden">
+
+        <!-- Шапка карточки остановки -->
+        <div class="p-4 bg-slate-900/90 backdrop-blur-xl text-white shrink-0">
+            <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h3 id="stopDrawerName" class="text-base font-extrabold text-white leading-tight truncate">Остановка</h3>
+                        <span id="stopDrawerCode" class="px-2 py-0.5 rounded-full bg-blue-500/30 border border-blue-400/40 text-blue-100 text-[10px] font-mono font-bold">Код</span>
+                    </div>
+                    <div class="flex items-center gap-2 mt-1 text-[11px] text-slate-300 flex-wrap">
+                        <span id="stopDrawerId" class="font-mono">stop_id</span>
+                        <span>•</span>
+                        <span id="stopDrawerCoords" class="font-mono">59.437, 24.753</span>
+                        <a id="stopGoogleMapsLink" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer"
+                            class="text-sky-300 hover:text-sky-200 underline font-semibold">Google Карты ↗</a>
+                    </div>
+                </div>
+                <button id="closeStopDrawerBtn" aria-label="Закрыть карточку остановки" class="p-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white transition shrink-0">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+                    </svg>
+                </button>
+            </div>
+
+            <!-- Маршруты этой конкретной платформы -->
+            <div class="mt-3">
+                <div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-1.5">Маршруты платформы (клик — фильтр и линия)</div>
+                <div id="stopDrawerRoutes" class="flex flex-wrap gap-1.5 max-h-[68px] overflow-y-auto custom-scroll"></div>
+            </div>
+        </div>
+
+        <!-- Переключатель вкладок карточки остановки + переключатель дня -->
+        <div class="px-3 pt-2.5 pb-2 border-b border-white/40 bg-white/45 shrink-0 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+                <div class="flex gap-1">
+                    <button data-stoptab="upcoming" class="stop-tab-btn px-3 py-1.5 text-xs font-semibold liquid-btn-active">
+                        Ближайшие / Live
+                    </button>
+                    <button data-stoptab="fullday" class="stop-tab-btn px-3 py-1.5 rounded-full text-xs font-semibold text-slate-700 hover:bg-white/60 transition">
+                        Расписание на день
+                    </button>
+                </div>
+                <button id="clearStopRouteFilterBtn" class="hidden text-[11px] font-semibold text-blue-700 hover:underline px-2 py-1">
+                    Все линии
+                </button>
+            </div>
+
+            <!-- Переключатель дня недели -->
+            <div class="flex items-center gap-1" id="dayProfileSwitcher">
+                <button data-day="today" class="day-btn px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-600 text-white shadow-sm transition">Сегодня</button>
+                <button data-day="weekday" class="day-btn px-2.5 py-1 rounded-full text-[11px] font-semibold bg-white/70 text-slate-700 border border-white/70 hover:bg-white transition">Будни</button>
+                <button data-day="saturday" class="day-btn px-2.5 py-1 rounded-full text-[11px] font-semibold bg-white/70 text-slate-700 border border-white/70 hover:bg-white transition">Сб</button>
+                <button data-day="sunday" class="day-btn px-2.5 py-1 rounded-full text-[11px] font-semibold bg-white/70 text-slate-700 border border-white/70 hover:bg-white transition">Вс</button>
+                <span id="stopTallinnClock" class="ml-auto text-[11px] font-mono font-semibold text-slate-600"></span>
+            </div>
+        </div>
+
+        <!-- Вкладка 1: Ближайшие (60 мин) + Приближающийся транспорт (GPS / Расписание) -->
+        <div id="stopTabUpcoming" class="flex-1 min-h-0 overflow-y-auto custom-scroll p-3.5 pb-6 space-y-4 bg-white/55">
+            <div>
+                <div class="flex items-center justify-between mb-2">
+                    <span id="approachingHeaderLabel" class="text-[11px] font-bold uppercase tracking-wider text-slate-600">Приближается по Live GPS</span>
+                </div>
+                <div id="approachingVehiclesList" class="space-y-1.5"></div>
+            </div>
+
+            <div class="pt-3 border-t border-slate-200/70">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-[11px] font-bold uppercase tracking-wider text-slate-600">Ближайшие отправления (60 мин)</span>
+                    <span id="upcomingCountBadge" class="text-[11px] font-semibold text-slate-500"></span>
+                </div>
+                <div id="upcomingDeparturesList" class="space-y-1.5"></div>
+            </div>
+        </div>
+
+        <!-- Вкладка 2: Полное расписание на день -->
+        <div id="stopTabFullDay" class="hidden flex-1 min-h-0 overflow-y-auto custom-scroll p-3.5 pb-6 space-y-1 bg-white/55"></div>
+    </section>
+
+    <!-- Модальная карточка приветствия (Liquid Glass) -->
+    <div id="welcomeModal" class="hidden fixed inset-0 z-[2400] bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-4">
+        <div class="liquid-glass-strong modal-card rounded-[28px] w-full max-w-lg">
+            <div class="modal-body p-5 sm:p-6 space-y-4">
+                <div class="flex items-start justify-between gap-3">
+                    <div class="flex items-center gap-3">
+                        <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shrink-0">
+                            <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M8 6v6m8-6v6M4 10h16M5 18h14a2 2 0 002-2V7a4 4 0 00-4-4H7a4 4 0 00-4 4v9a2 2 0 002 2zm2 0v2m10-2v2"/>
+                            </svg>
+                        </div>
+                        <div>
+                            <h2 class="text-lg font-extrabold text-slate-900 leading-tight">Транспорт Таллина — GTFS</h2>
+                            <p class="text-xs text-slate-600 mt-0.5">Быстрая локальная индексация и кэширование в IndexedDB</p>
+                        </div>
+                    </div>
+                    <button id="closeWelcomeBtn" aria-label="Закрыть" class="p-2 liquid-pill text-slate-600">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+                        </svg>
+                    </button>
+                </div>
+
+                <!-- Крупная зона Drag & Drop -->
+                <div id="welcomeDropZone"
+                    class="border-2 border-dashed border-blue-400/70 hover:border-blue-500 bg-blue-50/55 hover:bg-blue-50/80 rounded-[22px] p-6 text-center cursor-pointer transition">
+                    <svg class="w-10 h-10 mx-auto text-blue-600 mb-2" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
+                    </svg>
+                    <p class="text-sm font-bold text-slate-900">Перетащите файл <span class="text-blue-700">tallinn (1).zip</span> сюда</p>
+                    <p class="text-xs text-slate-600 mt-1">Архив разбирается локально в браузере и сохраняется в IndexedDB — при следующем открытии всё загрузится мгновенно.</p>
+                    <button id="welcomeSelectZipBtn" type="button"
+                        class="mt-4 px-5 py-2.5 liquid-btn-active text-xs font-bold">
+                        Выбрать tallinn (1).zip
+                    </button>
+                </div>
+
+                <div class="flex flex-col sm:flex-row gap-2 pt-1">
+                    <button id="welcomeFetchRemixBtn" type="button"
+                        class="flex-1 px-4 py-2.5 liquid-pill text-slate-800 text-xs font-semibold">
+                        Попробовать загрузить с eu-gtfs.remix.com
+                    </button>
+                    <button id="welcomeDismissBtn" type="button"
+                        class="px-4 py-2.5 liquid-pill text-slate-700 text-xs font-semibold">
+                        Закрыть
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Модальное окно «Источники данных и кэш IndexedDB» (Liquid Glass) -->
+    <div id="sourcesModal" class="hidden fixed inset-0 z-[2500] bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-3 sm:p-5">
+        <div class="liquid-glass-strong modal-card rounded-[28px] w-full max-w-lg">
+            <div class="p-4 sm:p-5 border-b border-white/40 flex items-center justify-between shrink-0">
+                <div>
+                    <h2 class="text-base font-bold text-slate-900">Источники данных и кэш GTFS</h2>
+                    <p class="text-xs text-slate-600">Метаданные feed_info.txt и управление IndexedDB</p>
+                </div>
+                <button id="closeSourcesModalBtn" class="p-2 liquid-pill text-slate-600">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+                    </svg>
+                </button>
+            </div>
+            <div class="modal-body custom-scroll p-4 sm:p-5 space-y-4">
+                <div id="feedInfoCard" class="p-3.5 rounded-[20px] bg-white/65 border border-white/70 text-xs space-y-1.5">
+                    <div class="text-slate-600">База GTFS не загружена.</div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button id="sourcesLoadZipBtn" class="px-4 py-2.5 liquid-btn-active text-xs font-semibold">
+                        Загрузить другой ZIP
+                    </button>
+                    <button id="sourcesClearCacheBtn" class="px-4 py-2.5 rounded-full bg-red-500/15 hover:bg-red-500/25 text-red-800 border border-red-400/40 text-xs font-semibold transition active:scale-95">
+                        Очистить кэш IndexedDB
+                    </button>
+                </div>
+
+                <button id="sourcesFetchRemixBtn" class="w-full px-4 py-2.5 liquid-pill text-slate-800 text-xs font-semibold">
+                    Попробовать скачать свежий tallinn.zip (eu-gtfs.remix.com)
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Модальное окно «Диагностика GPS» (Liquid Glass + исправленная вёрстка) -->
+    <div id="gpsDiagModal" class="hidden fixed inset-0 z-[2600] bg-slate-950/45 backdrop-blur-md flex items-center justify-center p-3 sm:p-5">
+        <div class="liquid-glass-strong modal-card rounded-[28px] w-full max-w-2xl">
+            <div class="p-4 sm:p-5 border-b border-white/40 flex items-center justify-between gap-2 shrink-0">
+                <div class="min-w-0">
+                    <h2 class="text-base font-bold text-slate-900">Диагностика связи Live GPS</h2>
+                    <p id="gpsDiagSummary" class="text-xs text-slate-600">Параллельный опрос transport.tallinn.ee/gps.txt и ArcGIS Таллина</p>
+                </div>
+                <button id="closeGpsDiagBtn" class="p-2 liquid-pill text-slate-600 shrink-0">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+                    </svg>
+                </button>
+            </div>
+
+            <div class="px-4 py-2.5 border-b border-white/40 bg-white/30 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div class="flex flex-wrap gap-1.5">
+                    <button data-diagtab="channels" class="diag-tab-btn px-3.5 py-1.5 text-xs font-semibold liquid-btn-active">
+                        Каналы и прокси
+                    </button>
+                    <button data-diagtab="python" class="diag-tab-btn px-3.5 py-1.5 rounded-full text-xs font-semibold text-slate-700 hover:bg-white/60 transition">
+                        Скрипт cors_proxy.py (Python 3)
+                    </button>
+                </div>
+                <!-- Показывается ТОЛЬКО на вкладке «Каналы и прокси» -->
+                <button id="retestGpsBtn" class="px-3.5 py-1.5 liquid-btn-active text-xs font-semibold">
+                    Перепроверить все каналы
+                </button>
+            </div>
+
+            <!-- Вкладка 1: Таблица каналов + свой прокси -->
+            <div id="diagTabChannels" class="modal-body custom-scroll p-4 sm:p-5 space-y-4">
+                <div class="rounded-[20px] border border-white/60 bg-white/65 overflow-x-auto">
+                    <table class="w-full text-left border-collapse text-xs">
+                        <thead>
+                            <tr class="bg-white/50 text-[10px] uppercase tracking-wider text-slate-600 border-b border-slate-200/70">
+                                <th class="py-2.5 px-3 font-bold">Канал</th>
+                                <th class="py-2.5 px-3 font-bold">Статус</th>
+                                <th class="py-2.5 px-3 font-bold text-right">Машин</th>
+                                <th class="py-2.5 px-3 font-bold text-right">Время</th>
+                            </tr>
+                        </thead>
+                        <tbody id="gpsDiagTableBody" class="divide-y divide-slate-200/60"></tbody>
+                    </table>
+                </div>
+
+                <div class="p-4 rounded-[20px] bg-white/65 border border-white/70 space-y-2.5">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-slate-700">Свой CORS-прокси</div>
+                    <div class="flex flex-col sm:flex-row gap-2">
+                        <input id="customProxyInput" type="url" placeholder="http://127.0.0.1:8080/?url="
+                            class="flex-1 px-3.5 py-2 text-xs liquid-input rounded-full outline-none focus:ring-2 focus:ring-blue-500 text-slate-900 placeholder:text-slate-500">
+                        <button id="saveProxyBtn" class="px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition active:scale-95 shrink-0">
+                            Сохранить и проверить
+                        </button>
+                    </div>
+                    <p class="text-[11px] text-slate-600 leading-relaxed">Если публичные прокси недоступны, запустите локальный Python-скрипт из соседней вкладки или включите режим «По расписанию GTFS».</p>
+                </div>
+            </div>
+
+            <!-- Вкладка 2: Python 3 CORS-прокси (без обрезки кода и нижней части) -->
+            <div id="diagTabPython" class="hidden modal-body custom-scroll p-4 sm:p-5 space-y-3.5">
+                <p class="text-xs text-slate-700 leading-relaxed">
+                    Сохраните код как <code class="px-1.5 py-0.5 rounded-md bg-white/80 border border-slate-200 font-mono text-[11px]">cors_proxy.py</code> и запустите командой
+                    <code class="px-1.5 py-0.5 rounded-md bg-white/80 border border-slate-200 font-mono text-[11px]">python cors_proxy.py</code> для стабильного многопоточного доступа к <code class="font-mono text-[11px]">transport.tallinn.ee/gps.txt</code>.
+                </p>
+
+                <div class="w-full rounded-[20px] bg-slate-950/95 border border-slate-700/80 shadow-inner overflow-hidden">
+                    <pre id="pythonProxyCode" class="code-block-pre text-emerald-300 custom-scroll">from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs, unquote
+from urllib.request import urlopen, Request
+
+
+class Proxy(BaseHTTPRequestHandler):
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods', 'GET, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', '*')
+        self.end_headers()
+
+    def do_GET(self):
+        qs = parse_qs(urlparse(self.path).query)
+        u = unquote(qs.get('url', [''])[0])
+        if not u.startswith(('http://', 'https://')):
+            self.send_response(400)
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.end_headers()
+            return
+        try:
+            req = Request(u, headers={'User-Agent': 'TallinnGTFS/1.0'})
+            with urlopen(req, timeout=10) as r:
+                body = r.read()
+                self.send_response(r.status)
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.send_header('Content-Type', r.headers.get('Content-Type', 'text/plain; charset=utf-8'))
+                self.end_headers()
+                self.wfile.write(body)
+        except Exception:
+            self.send_response(502)
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.end_headers()
+
+
+if __name__ == '__main__':
+    ThreadingHTTPServer(('127.0.0.1', 8080), Proxy).serve_forever()</pre>
+                </div>
+
+                <div class="flex flex-wrap gap-2">
+                    <button id="downloadPythonBtn" class="px-4 py-2 liquid-btn-active text-xs font-semibold flex items-center gap-1.5">
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
+                        </svg>
+                        Скачать cors_proxy.py
+                    </button>
+                    <button id="copyPythonBtn" class="px-4 py-2 liquid-pill text-slate-800 text-xs font-semibold">
+                        Копировать скрипт
+                    </button>
+                    <button id="fillLocalProxyBtn" class="px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition active:scale-95">
+                        Подключить 127.0.0.1:8080
+                    </button>
+                </div>
+
+                <div class="p-3 rounded-[18px] bg-blue-50/75 border border-blue-200/80 text-[11px] text-slate-700 leading-relaxed">
+                    <b>Как запустить:</b> браузер не может напрямую запускать файлы Python на компьютере. Скачайте <b>cors_proxy.py</b>, выполните в терминале <code class="px-1 py-0.5 rounded bg-white font-mono">python cors_proxy.py</code>, и приложение автоматически подключится к <code class="font-mono">127.0.0.1:8080</code>.
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Полноэкранный оверлей Drag & Drop -->
+    <div id="dropOverlay" class="hidden fixed inset-0 z-[3000] bg-blue-950/55 backdrop-blur-md flex items-center justify-center p-6 pointer-events-none">
+        <div class="border-4 border-dashed border-blue-400 liquid-glass-strong rounded-[32px] p-10 text-center max-w-md shadow-2xl">
+            <svg class="w-14 h-14 mx-auto text-blue-600 mb-3" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
+            </svg>
+            <h3 class="text-lg font-bold text-slate-900">Отпустите файл tallinn (1).zip</h3>
+            <p class="text-xs text-slate-600 mt-1">Индекс сохранится в IndexedDB для мгновенной работы</p>
+        </div>
+    </div>
+
+    <!-- Всплывающие уведомления (Toast) -->
+    <div id="toastContainer" class="fixed bottom-24 left-1/2 -translate-x-1/2 z-[4000] flex flex-col gap-2 pointer-events-none w-[90vw] max-w-sm"></div>
+
+    <script>
+    /**
+     * =========================================================================
+     * ТРАНСПОРТ ТАЛЛИНА (OpenStreetMap + Локальный GTFS + IndexedDB + Live GPS)
+     * Оптимизировано для tallinn (1).zip (13 файлов, stop_times.txt ~ 29 МБ)
+     * =========================================================================
+     */
+    (function () {
+        'use strict';
+
+        // ---------------------------------------------------------------------
+        // 1. КОНСТАНТЫ И НАСТРОЙКИ
+        // ---------------------------------------------------------------------
+        const TALLINN_CENTER = [59.4370, 24.7536];
+        const DEFAULT_ZOOM = 13;
+
+        // Границы Таллина и Харьюмаа (строгая фильтрация координат)
+        const BOUNDS = { latMin: 59.15, latMax: 59.65, lonMin: 24.30, lonMax: 25.30 };
+
+        const REMIX_GTFS_URL = 'https://eu-gtfs.remix.com/tallinn.zip';
+        const GPS_URL = 'https://transport.tallinn.ee/gps.txt';
+        const ARCGIS_GPS_URL = 'https://gis.tallinn.ee/arcgis/rest/services/veebikaart/uhistransport/MapServer/0/query?where=1%3D1&outFields=*&outSR=4326&f=json';
+
+        const GPS_POLL_MS = 5000;
+        const SCHEDULE_SIM_MS = 2000;
+        const IDB_NAME = 'TallinnGTFS_DB';
+        const IDB_VERSION = 1;
+        const IDB_STORE = 'gtfs_cache';
+        const IDB_KEY = 'tallinn_gtfs_v1';
+        const CUSTOM_PROXY_KEY = 'tallinn_gtfs_custom_proxy';
+
+        // Битовые маски дней недели для компактного хранения расписания
+        const DAY_BIT = { today: 1, weekday: 2, saturday: 4, sunday: 8 };
+
+        // Стандартные цвета и метаданные типов транспорта Таллина
+        const CAT_META = {
+            bus:     { label: 'Автобус',     short: 'Авт.',  color: '#0066cc' },
+            tram:    { label: 'Трамвай',     short: 'Трам.', color: '#dc2626' },
+            trolley: { label: 'Троллейбус',  short: 'Трол.', color: '#16a34a' },
+            night:   { label: 'Ночной авт.', short: 'Ночн.', color: '#7c3aed' },
+            train:   { label: 'Поезд / Рег.',short: 'Поезд', color: '#ea580c' },
+            ferry:   { label: 'Паром',       short: 'Паром', color: '#0284c7' }
+        };
+
+        // ---------------------------------------------------------------------
+        // 2. СОСТОЯНИЕ ПРИЛОЖЕНИЯ
+        // ---------------------------------------------------------------------
+        const state = {
+            map: null,
+            tileLayers: {},
+            currentLayer: 'osm',
+            canvasRenderer: null,
+            stopsLayer: null,
+            stopLabelsLayer: null,
+            routeOverlayLayer: null,
+            vehiclesLayer: null,
+            userMarker: null,
+
+            // Загруженная база GTFS (компактный индекс)
+            gtfsLoaded: false,
+            gtfsMeta: null,             // { fileName, loadedAt, feedInfo, agencies, stopsCount, routesCount, tripsCount, todayFallback }
+            stops: [],                  // Array<{ id, code, name, lat, lon, routes: number[] }>
+            stopIdxById: new Map(),     // stop_id -> index in state.stops
+            routes: [],                 // Array<{ id, shortName, longName, cat, color, dirs: Array<{dirId, name, shapeId, stopIndices: number[]}> }>
+            routeIdxById: new Map(),    // route_id -> index in state.routes
+            routeIdxByKey: new Map(),   // `${cat}_${shortName}` -> routeIdx (для связки с Live GPS)
+            headsigns: [],              // Таблица уникальных строк headsign
+            stopDepartures: [],         // stopDepartures[stopIdx] = Array<[depMin, routeIdx, dirId, headsignIdx, mask]>
+            shapes: {},                 // shape_id -> Array<[lat, lon]> (с предрасчитанными длинами для быстрой интерполяции)
+            shapeCumDist: new Map(),    // shape_id -> { dists: Float32Array, total: number }
+            activeTrips: [],            // Array<[startMin, endMin, routeIdx, dirId, headsignIdx, shapeId, mask]>
+
+            // Режим отслеживания транспорта: 'gps' или 'schedule'
+            trackingMode: 'gps',
+            customProxy: localStorage.getItem(CUSTOM_PROXY_KEY) || '',
+            gpsStatus: 'searching',     // 'searching' | 'online' | 'offline'
+            activeGpsChannelId: null,
+            activeGpsChannelName: '',
+            gpsChannelStats: new Map(),
+            gpsRaceInFlight: false,
+            lastGpsUpdateStr: '--:--:--',
+            gpsTimer: null,
+            simTimer: null,
+            animFrameId: null,
+
+            // Текущие маркеры транспорта на карте
+            vehicles: new Map(),        // id -> { id, cat, line, color, lat, lon, heading, dest, routeIdx, isSim, marker, anim }
+
+            // UI-состояние
+            activeTab: 'routes',
+            routeCatFilter: 'all',
+            vehCatFilter: 'all',
+            routesSearch: '',
+            stopsSearch: '',
+            vehiclesSearch: '',
+            showStops: true,
+
+            selectedStopIdx: null,
+            selectedStopTab: 'upcoming',
+            selectedDayProfile: 'today',
+            stopRouteFilterIdx: null,
+
+            selectedRouteIdx: null,
+            selectedDirIdx: 0,
+            followingVehicleId: null
+        };
+
+        // ---------------------------------------------------------------------
+        // 3. БАЗОВЫЕ УТИЛИТЫ
+        // ---------------------------------------------------------------------
+
+        function showToast(msg, type = 'info') {
+            const box = document.getElementById('toastContainer');
+            const el = document.createElement('div');
+            const styles = {
+                info: 'bg-slate-900/80 text-white border-white/25',
+                success: 'bg-emerald-600/85 text-white border-emerald-300/50',
+                warning: 'bg-amber-500/90 text-white border-amber-200/60',
+                error: 'bg-red-600/85 text-white border-red-300/50'
+            };
+            el.className = `pointer-events-auto px-4 py-2.5 rounded-full border backdrop-blur-xl shadow-2xl text-xs font-semibold transition-all duration-300 opacity-0 translate-y-2 ${styles[type] || styles.info}`;
+            el.textContent = msg;
+            box.appendChild(el);
+            requestAnimationFrame(() => el.classList.remove('opacity-0', 'translate-y-2'));
+            setTimeout(() => {
+                el.classList.add('opacity-0', 'translate-y-2');
+                setTimeout(() => el.remove(), 300);
+            }, 3800);
+        }
+
+        function esc(str) {
+            return String(str == null ? '' : str).replace(/[&<>"']/g, m => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            })[m]);
+        }
+
+        function inBounds(lat, lon) {
+            return !isNaN(lat) && !isNaN(lon) &&
+                   lat >= BOUNDS.latMin && lat <= BOUNDS.latMax &&
+                   lon >= BOUNDS.lonMin && lon <= BOUNDS.lonMax;
+        }
+
+        function setProgress(pct, text, show = true) {
+            const banner = document.getElementById('gtfsProgressBanner');
+            if (!show) {
+                banner.classList.add('hidden');
+                return;
+            }
+            banner.classList.remove('hidden');
+            document.getElementById('gtfsProgressBar').style.width = `${Math.max(1, Math.min(100, pct))}%`;
+            document.getElementById('gtfsProgressPct').textContent = `${Math.round(pct)}%`;
+            document.getElementById('gtfsProgressText').textContent = text;
+        }
+
+        /** Текущее время в Таллине (часы, минуты, секунды, день недели и дата YYYYMMDD) */
+        function getTallinnDateTime() {
+            const now = new Date();
+            try {
+                const parts = new Intl.DateTimeFormat('en-GB', {
+                    timeZone: 'Europe/Tallinn',
+                    year: 'numeric', month: '2-digit', day: '2-digit',
+                    weekday: 'short',
+                    hour: '2-digit', minute: '2-digit', second: '2-digit',
+                    hour12: false
+                }).formatToParts(now);
+                const get = t => (parts.find(p => p.type === t) || {}).value || '';
+                const y = get('year'), m = get('month'), d = get('day');
+                const h = parseInt(get('hour'), 10) || 0;
+                const mi = parseInt(get('minute'), 10) || 0;
+                const s = parseInt(get('second'), 10) || 0;
+                const wdMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+                const wd = wdMap[get('weekday')] ?? now.getDay();
+                return {
+                    yyyymmdd: `${y}${m}${d}`,
+                    weekday: wd,
+                    totalMin: h * 60 + mi + s / 60,
+                    minFloor: h * 60 + mi,
+                    hhmm: `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}`,
+                    hhmmss: `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+                };
+            } catch {
+                const y = now.getFullYear();
+                const m = String(now.getMonth() + 1).padStart(2, '0');
+                const d = String(now.getDate()).padStart(2, '0');
+                const h = now.getHours(), mi = now.getMinutes(), s = now.getSeconds();
+                return {
+                    yyyymmdd: `${y}${m}${d}`,
+                    weekday: now.getDay(),
+                    totalMin: h * 60 + mi + s / 60,
+                    minFloor: h * 60 + mi,
+                    hhmm: `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}`,
+                    hhmmss: `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+                };
+            }
+        }
+
+        function minToHHMM(min) {
+            const norm = ((Math.floor(min) % 1440) + 1440) % 1440;
+            const h = Math.floor(norm / 60);
+            const m = norm % 60;
+            return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+        }
+
+        function parseTimeToMin(str) {
+            if (!str || str.length < 4) return -1;
+            const c1 = str.indexOf(':');
+            if (c1 === -1) return -1;
+            const c2 = str.indexOf(':', c1 + 1);
+            const h = parseInt(str.slice(0, c1), 10);
+            const m = parseInt(c2 === -1 ? str.slice(c1 + 1) : str.slice(c1 + 1, c2), 10);
+            if (isNaN(h) || isNaN(m)) return -1;
+            return h * 60 + m;
+        }
+
+        function haversineMeters(lat1, lon1, lat2, lon2) {
+            const R = 6371000;
+            const toRad = d => d * Math.PI / 180;
+            const dLat = toRad(lat2 - lat1);
+            const dLon = toRad(lon2 - lon1);
+            const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        }
+
+        function calcBearing(lat1, lon1, lat2, lon2) {
+            const toRad = d => d * Math.PI / 180;
+            const toDeg = r => r * 180 / Math.PI;
+            const dLon = toRad(lon2 - lon1);
+            const y = Math.sin(dLon) * Math.cos(toRad(lat2));
+            const x = Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) - Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(dLon);
+            return (Math.round(toDeg(Math.atan2(y, x))) + 360) % 360;
+        }
+
+        function angleDiff(a, b) {
+            const d = Math.abs(a - b) % 360;
+            return d > 180 ? 360 - d : d;
+        }
+
+        /** Парсер одной CSV-строки с поддержкой кавычек */
+        function parseCsvLine(line) {
+            if (line.indexOf('"') === -1) return line.split(',');
+            const out = [];
+            let cur = '';
+            let inQuotes = false;
+            const len = line.length;
+            for (let i = 0; i < len; i++) {
+                const ch = line[i];
+                if (inQuotes) {
+                    if (ch === '"') {
+                        if (i + 1 < len && line[i + 1] === '"') { cur += '"'; i++; }
+                        else inQuotes = false;
+                    } else cur += ch;
+                } else {
+                    if (ch === '"') inQuotes = true;
+                    else if (ch === ',') { out.push(cur); cur = ''; }
+                    else cur += ch;
+                }
+            }
+            out.push(cur);
+            return out;
+        }
+
+        /** Потоковый итератор строк через indexOf('\n', pos) с паузами для UI */
+        async function streamLines(text, chunkLines, onLine, onChunkProgress) {
+            let pos = (text.length > 0 && text.charCodeAt(0) === 0xFEFF) ? 1 : 0;
+            const len = text.length;
+            let lineIdx = 0;
+            let inChunk = 0;
+
+            while (pos < len) {
+                let nl = text.indexOf('\n', pos);
+                if (nl === -1) nl = len;
+                let end = (nl > pos && text.charCodeAt(nl - 1) === 13) ? nl - 1 : nl;
+                if (end > pos) {
+                    onLine(text.slice(pos, end), lineIdx);
+                    lineIdx++;
+                }
+                pos = nl + 1;
+                inChunk++;
+                if (inChunk >= chunkLines) {
+                    inChunk = 0;
+                    if (onChunkProgress) onChunkProgress(pos / len);
+                    await new Promise(r => setTimeout(r, 0));
+                }
+            }
+            if (onChunkProgress) onChunkProgress(1);
+        }
+
+        function classifyRoute(gtfsType, shortName, rawColor) {
+            const t = parseInt(gtfsType, 10);
+            const sn = String(shortName || '').trim();
+            let cat = 'bus';
+
+            if (t === 0 || t === 900) cat = 'tram';
+            else if (t === 11 || t === 800) cat = 'trolley';
+            else if (t === 2 || (t >= 100 && t <= 117)) cat = 'train';
+            else if (t === 4 || t === 1000) cat = 'ferry';
+            else if (/^(9[1-6]|N\d+)$/i.test(sn)) cat = 'night';
+            else if (/^[1-9]\d{2}/.test(sn)) cat = 'train'; // пригородные/региональные линии 100+
+            else cat = 'bus';
+
+            let color = CAT_META[cat].color;
+            const cleanedColor = String(rawColor || '').replace('#', '').trim();
+            if (/^[0-9a-fA-F]{6}$/.test(cleanedColor)) {
+                const upper = cleanedColor.toUpperCase();
+                if (upper !== 'FFFFFF' && upper !== '000000') {
+                    color = `#${upper}`;
+                }
+            }
+            return { cat, color };
+        }
+
+        function sortRoutesNatural(a, b) {
+            const order = { tram: 1, trolley: 2, bus: 3, night: 4, train: 5, ferry: 6 };
+            if (order[a.cat] !== order[b.cat]) return (order[a.cat] || 9) - (order[b.cat] || 9);
+            const na = parseInt(a.shortName, 10);
+            const nb = parseInt(b.shortName, 10);
+            if (!isNaN(na) && !isNaN(nb) && na !== nb) return na - nb;
+            return a.shortName.localeCompare(b.shortName, 'ru');
+        }
+
+        // ---------------------------------------------------------------------
+        // 4. INDEXEDDB (TallinnGTFS_DB) — МГНОВЕННОЕ КЭШИРОВАНИЕ
+        // ---------------------------------------------------------------------
+        function openIDB() {
+            return new Promise((resolve, reject) => {
+                const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+                req.onupgradeneeded = () => {
+                    const db = req.result;
+                    if (!db.objectStoreNames.contains(IDB_STORE)) {
+                        db.createObjectStore(IDB_STORE);
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+        }
+
+        async function saveGtfsToIDB(payload) {
+            try {
+                const db = await openIDB();
+                await new Promise((resolve, reject) => {
+                    const tx = db.transaction(IDB_STORE, 'readwrite');
+                    tx.objectStore(IDB_STORE).put(payload, IDB_KEY);
+                    tx.oncomplete = () => resolve();
+                    tx.onerror = () => reject(tx.error);
+                });
+                db.close();
+            } catch (err) {
+                console.warn('Не удалось сохранить кэш в IndexedDB:', err);
+            }
+        }
+
+        async function loadGtfsFromIDB() {
+            try {
+                const db = await openIDB();
+                const data = await new Promise((resolve, reject) => {
+                    const tx = db.transaction(IDB_STORE, 'readonly');
+                    const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+                    req.onsuccess = () => resolve(req.result || null);
+                    req.onerror = () => reject(req.error);
+                });
+                db.close();
+                return data;
+            } catch (err) {
+                console.warn('Ошибка чтения IndexedDB:', err);
+                return null;
+            }
+        }
+
+        async function clearGtfsIDB() {
+            try {
+                const db = await openIDB();
+                await new Promise((resolve, reject) => {
+                    const tx = db.transaction(IDB_STORE, 'readwrite');
+                    tx.objectStore(IDB_STORE).delete(IDB_KEY);
+                    tx.oncomplete = () => resolve();
+                    tx.onerror = () => reject(tx.error);
+                });
+                db.close();
+            } catch (err) {
+                console.warn('Ошибка очистки IndexedDB:', err);
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 5. ПОТОКОВЫЙ ПАРСЕР GTFS (ВСЕ 13 ФАЙЛОВ, STOP_TIMES 29 МБ БЕЗ ФРИЗОВ)
+        // ---------------------------------------------------------------------
+        function getZipEntry(zip, filename) {
+            const direct = zip.file(filename);
+            if (direct) return direct;
+            const lower = filename.toLowerCase();
+            const found = Object.keys(zip.files).find(k => k.toLowerCase().endsWith('/' + lower) || k.toLowerCase() === lower);
+            return found ? zip.file(found) : null;
+        }
+
+        async function readZipText(zip, filename) {
+            const entry = getZipEntry(zip, filename);
+            if (!entry) return null;
+            return await entry.async('string');
+        }
+
+        async function parseGtfsArchive(arrayBuffer, fileName) {
+            try {
+                setProgress(3, `Распаковка ${fileName}...`, true);
+                const zip = await JSZip.loadAsync(arrayBuffer);
+
+                // 1) feed_info.txt & agency.txt
+                setProgress(6, 'Чтение feed_info.txt и agency.txt...');
+                const feedInfo = {};
+                const feedText = await readZipText(zip, 'feed_info.txt');
+                if (feedText) {
+                    let headers = null;
+                    await streamLines(feedText, 500, (line, idx) => {
+                        const cols = parseCsvLine(line);
+                        if (idx === 0) headers = cols.map(c => c.trim());
+                        else if (idx === 1 && headers) {
+                            headers.forEach((h, i) => { feedInfo[h] = (cols[i] || '').trim(); });
+                        }
+                    });
+                }
+
+                const agencies = [];
+                const agencyText = await readZipText(zip, 'agency.txt');
+                if (agencyText) {
+                    let h = null;
+                    await streamLines(agencyText, 500, (line, idx) => {
+                        const cols = parseCsvLine(line);
+                        if (idx === 0) h = cols.map(c => c.trim());
+                        else if (h) {
+                            const name = cols[h.indexOf('agency_name')];
+                            if (name) agencies.push(name.trim());
+                        }
+                    });
+                }
+
+                // 2) calendar.txt & calendar_dates.txt -> 4-битная маска для каждого service_id
+                setProgress(10, 'Анализ calendar.txt и calendar_dates.txt...');
+                const nowInfo = getTallinnDateTime();
+                const dayColNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+                const todayColName = dayColNames[nowInfo.weekday];
+
+                const serviceMask = new Map(); // service_id -> bitmask (1=today, 2=weekday, 4=sat, 8=sun)
+                const fallbackTodayServices = new Set();
+
+                const calText = await readZipText(zip, 'calendar.txt');
+                if (calText) {
+                    let iSid, iStart, iEnd, iDayCols = {};
+                    await streamLines(calText, 5000, (line, idx) => {
+                        const c = parseCsvLine(line);
+                        if (idx === 0) {
+                            iSid = c.indexOf('service_id');
+                            iStart = c.indexOf('start_date');
+                            iEnd = c.indexOf('end_date');
+                            dayColNames.forEach(dn => { iDayCols[dn] = c.indexOf(dn); });
+                            return;
+                        }
+                        const sid = (c[iSid] || '').trim();
+                        if (!sid) return;
+                        const sDate = (c[iStart] || '').trim();
+                        const eDate = (c[iEnd] || '').trim();
+
+                        let mask = 0;
+                        const isWeekday = c[iDayCols.monday] === '1' || c[iDayCols.tuesday] === '1' ||
+                                          c[iDayCols.wednesday] === '1' || c[iDayCols.thursday] === '1' ||
+                                          c[iDayCols.friday] === '1';
+                        if (isWeekday) mask |= DAY_BIT.weekday;
+                        if (c[iDayCols.saturday] === '1') mask |= DAY_BIT.saturday;
+                        if (c[iDayCols.sunday] === '1') mask |= DAY_BIT.sunday;
+
+                        const runsOnTodayWeekday = c[iDayCols[todayColName]] === '1';
+                        if (runsOnTodayWeekday) {
+                            fallbackTodayServices.add(sid);
+                            if ((!sDate || nowInfo.yyyymmdd >= sDate) && (!eDate || nowInfo.yyyymmdd <= eDate)) {
+                                mask |= DAY_BIT.today;
+                            }
+                        }
+                        if (mask) serviceMask.set(sid, (serviceMask.get(sid) || 0) | mask);
+                    });
+                }
+
+                const calDatesText = await readZipText(zip, 'calendar_dates.txt');
+                if (calDatesText) {
+                    let iSid, iDate, iExc;
+                    await streamLines(calDatesText, 5000, (line, idx) => {
+                        const c = parseCsvLine(line);
+                        if (idx === 0) {
+                            iSid = c.indexOf('service_id');
+                            iDate = c.indexOf('date');
+                            iExc = c.indexOf('exception_type');
+                            return;
+                        }
+                        const sid = (c[iSid] || '').trim();
+                        const dt = (c[iDate] || '').trim();
+                        const exc = (c[iExc] || '').trim();
+                        if (!sid || !dt) return;
+
+                        if (dt === nowInfo.yyyymmdd) {
+                            const cur = serviceMask.get(sid) || 0;
+                            if (exc === '1') serviceMask.set(sid, cur | DAY_BIT.today);
+                            else if (exc === '2') serviceMask.set(sid, cur & ~DAY_BIT.today);
+                        }
+                        // Если calendar.txt отсутствовал, классифицируем исключения по дню недели
+                        if (!calText && exc === '1' && dt.length === 8) {
+                            const dObj = new Date(Number(dt.slice(0, 4)), Number(dt.slice(4, 6)) - 1, Number(dt.slice(6, 8)));
+                            const wd = dObj.getDay();
+                            let add = 0;
+                            if (wd >= 1 && wd <= 5) add |= DAY_BIT.weekday;
+                            else if (wd === 6) add |= DAY_BIT.saturday;
+                            else add |= DAY_BIT.sunday;
+                            if (wd === nowInfo.weekday) fallbackTodayServices.add(sid);
+                            serviceMask.set(sid, (serviceMask.get(sid) || 0) | add);
+                        }
+                    });
+                }
+
+                // Проверка: если дата фида устарела относительно сегодня и 0 сервисов попали в today,
+                // мягко применяем расписание текущего дня недели без привязки к году.
+                let hasToday = false;
+                for (const m of serviceMask.values()) {
+                    if (m & DAY_BIT.today) { hasToday = true; break; }
+                }
+                let todayFallback = false;
+                if (!hasToday && fallbackTodayServices.size > 0) {
+                    todayFallback = true;
+                    for (const sid of fallbackTodayServices) {
+                        serviceMask.set(sid, (serviceMask.get(sid) || 0) | DAY_BIT.today);
+                    }
+                }
+
+                // 3) stops.txt (строгий фильтр по Таллину и Харьюмаа)
+                setProgress(15, 'Чтение stops.txt...');
+                const stopsText = await readZipText(zip, 'stops.txt');
+                if (!stopsText) throw new Error('В архиве отсутствует stops.txt');
+
+                const stops = [];
+                const stopIdxById = new Map();
+                {
+                    let iId, iCode, iName, iLat, iLon;
+                    await streamLines(stopsText, 15000, (line, idx) => {
+                        const c = parseCsvLine(line);
+                        if (idx === 0) {
+                            iId = c.indexOf('stop_id');
+                            iCode = c.indexOf('stop_code');
+                            iName = c.indexOf('stop_name');
+                            iLat = c.indexOf('stop_lat');
+                            iLon = c.indexOf('stop_lon');
+                            return;
+                        }
+                        const lat = parseFloat(c[iLat]);
+                        const lon = parseFloat(c[iLon]);
+                        if (!inBounds(lat, lon)) return;
+                        const id = (c[iId] || '').trim();
+                        const name = (c[iName] || '').trim();
+                        if (!id || !name) return;
+                        const stopIdx = stops.length;
+                        stopIdxById.set(id, stopIdx);
+                        stops.push({
+                            id,
+                            code: iCode !== -1 ? (c[iCode] || '').trim() : '',
+                            name,
+                            lat,
+                            lon,
+                            routes: []
+                        });
+                    });
+                }
+
+                // 4) routes.txt & directions.txt
+                setProgress(22, 'Чтение routes.txt и directions.txt...');
+                const routesText = await readZipText(zip, 'routes.txt');
+                if (!routesText) throw new Error('В архиве отсутствует routes.txt');
+
+                const routes = [];
+                const routeIdxById = new Map();
+                {
+                    let iId, iShort, iLong, iType, iColor;
+                    await streamLines(routesText, 5000, (line, idx) => {
+                        const c = parseCsvLine(line);
+                        if (idx === 0) {
+                            iId = c.indexOf('route_id');
+                            iShort = c.indexOf('route_short_name');
+                            iLong = c.indexOf('route_long_name');
+                            iType = c.indexOf('route_type');
+                            iColor = c.indexOf('route_color');
+                            return;
+                        }
+                        const id = (c[iId] || '').trim();
+                        if (!id) return;
+                        const shortName = (c[iShort] || '').trim() || id;
+                        const longName = (c[iLong] || '').trim();
+                        const { cat, color } = classifyRoute(c[iType], shortName, iColor !== -1 ? c[iColor] : '');
+                        const rIdx = routes.length;
+                        routeIdxById.set(id, rIdx);
+                        routes.push({
+                            id,
+                            shortName,
+                            longName,
+                            cat,
+                            color,
+                            dirs: []
+                        });
+                    });
+                }
+
+                // directions.txt (route_id + direction_id -> официальное название направления)
+                const directionNames = new Map();
+                const dirsText = await readZipText(zip, 'directions.txt');
+                if (dirsText) {
+                    let iRid, iDid, iDirName;
+                    await streamLines(dirsText, 5000, (line, idx) => {
+                        const c = parseCsvLine(line);
+                        if (idx === 0) {
+                            iRid = c.indexOf('route_id');
+                            iDid = c.indexOf('direction_id');
+                            iDirName = c.indexOf('direction');
+                            if (iDirName === -1) iDirName = c.indexOf('direction_name');
+                            return;
+                        }
+                        if (iRid === -1 || iDid === -1 || iDirName === -1) return;
+                        const key = `${(c[iRid] || '').trim()}_${(c[iDid] || '0').trim()}`;
+                        const name = (c[iDirName] || '').trim();
+                        if (name) directionNames.set(key, name);
+                    });
+                }
+
+                // 5) trips.txt (3.85 МБ — потоковый разбор)
+                setProgress(28, 'Индексация trips.txt...');
+                const tripsText = await readZipText(zip, 'trips.txt');
+                if (!tripsText) throw new Error('В архиве отсутствует trips.txt');
+
+                const headsigns = [];
+                const headsignMap = new Map();
+                function getHeadsignIdx(str) {
+                    const s = str || '';
+                    let idx = headsignMap.get(s);
+                    if (idx === undefined) {
+                        idx = headsigns.length;
+                        headsigns.push(s);
+                        headsignMap.set(s, idx);
+                    }
+                    return idx;
+                }
+
+                // tripInfoMap: trip_id -> { rIdx, dirId, hsIdx, shapeId, mask }
+                const tripInfoMap = new Map();
+                const routeDirMeta = new Map(); // `${rIdx}_${dirId}` -> { rIdx, dirId, name, shapeId, bestTripId, bestStopCount }
+                const neededShapes = new Set();
+
+                {
+                    let iRid, iSid, iTid, iHead, iDir, iShape;
+                    await streamLines(tripsText, 25000, (line, idx) => {
+                        const c = parseCsvLine(line);
+                        if (idx === 0) {
+                            iRid = c.indexOf('route_id');
+                            iSid = c.indexOf('service_id');
+                            iTid = c.indexOf('trip_id');
+                            iHead = c.indexOf('trip_headsign');
+                            iDir = c.indexOf('direction_id');
+                            iShape = c.indexOf('shape_id');
+                            return;
+                        }
+                        const rIdx = routeIdxById.get((c[iRid] || '').trim());
+                        if (rIdx === undefined) return;
+                        const sid = (c[iSid] || '').trim();
+                        const mask = serviceMask.size > 0 ? (serviceMask.get(sid) || 0) : 15;
+                        if (!mask) return;
+
+                        const tid = (c[iTid] || '').trim();
+                        if (!tid) return;
+                        const dirId = iDir !== -1 && c[iDir] !== '' ? parseInt(c[iDir], 10) || 0 : 0;
+                        const rawHead = iHead !== -1 ? (c[iHead] || '').trim() : '';
+                        const dirTxt = directionNames.get(`${routes[rIdx].id}_${dirId}`) || '';
+                        const combinedHead = rawHead || dirTxt || routes[rIdx].longName || `Направление ${dirId + 1}`;
+                        const hsIdx = getHeadsignIdx(combinedHead);
+                        const shapeId = iShape !== -1 ? (c[iShape] || '').trim() : '';
+                        if (shapeId) neededShapes.add(shapeId);
+
+                        tripInfoMap.set(tid, { rIdx, dirId, hsIdx, shapeId, mask });
+
+                        const rdKey = `${rIdx}_${dirId}`;
+                        if (!routeDirMeta.has(rdKey)) {
+                            const label = dirTxt && rawHead && dirTxt !== rawHead
+                                ? `${dirTxt} (${rawHead})`
+                                : (rawHead || dirTxt || `Направление ${dirId + 1}`);
+                            routeDirMeta.set(rdKey, {
+                                rIdx, dirId, name: label, shapeId,
+                                bestTripId: null, bestStopCount: 0, bestStops: []
+                            });
+                        } else if (shapeId && !routeDirMeta.get(rdKey).shapeId) {
+                            routeDirMeta.get(rdKey).shapeId = shapeId;
+                        }
+                    }, p => setProgress(28 + p * 12, `Индексация trips.txt: ${Math.round(p * 100)}%`));
+                }
+
+                // 6) stop_times.txt (29 МБ — ПОТОКОВЫЙ НЕБЛОКИРУЮЩИЙ ПАРСЕР ЧАНКАМИ ПО 40 000 СТРОК)
+                setProgress(40, 'Чтение stop_times.txt (29 МБ)...');
+                const stopTimesText = await readZipText(zip, 'stop_times.txt');
+                if (!stopTimesText) throw new Error('В архиве отсутствует stop_times.txt');
+
+                // Для каждой остановки: Set(rIdx) и Map(dedupKey -> [depMin, rIdx, dirId, hsIdx, mask])
+                const stopRoutesSets = stops.map(() => new Set());
+                const stopDepMaps = stops.map(() => new Map());
+
+                // Для расчёта положения транспорта по расписанию: отслеживаем начало/конец каждого рейса
+                const tripTimings = new Map(); // tid -> [startMin, endMin, stopCount]
+
+                // Для сбора канонической последовательности остановок каждого (rIdx, dirId)
+                let curTid = null;
+                let curTripSeq = [];
+
+                function flushTripSeq() {
+                    if (!curTid || curTripSeq.length === 0) return;
+                    const tInfo = tripInfoMap.get(curTid);
+                    if (tInfo) {
+                        const rd = routeDirMeta.get(`${tInfo.rIdx}_${tInfo.dirId}`);
+                        if (rd && curTripSeq.length > rd.bestStopCount) {
+                            rd.bestStopCount = curTripSeq.length;
+                            rd.bestTripId = curTid;
+                            rd.bestStops = curTripSeq.slice();
+                        }
+                    }
+                    curTripSeq = [];
+                }
+
+                {
+                    let iTid, iDep, iArr, iStop;
+                    await streamLines(stopTimesText, 40000, (line, idx) => {
+                        if (idx === 0) {
+                            const h = parseCsvLine(line).map(x => x.trim());
+                            iTid = h.indexOf('trip_id');
+                            iDep = h.indexOf('departure_time');
+                            iArr = h.indexOf('arrival_time');
+                            iStop = h.indexOf('stop_id');
+                            return;
+                        }
+                        // Быстрый парсинг без лишних аллокаций (в stop_times.txt нет кавычек)
+                        const c = line.indexOf('"') === -1 ? line.split(',') : parseCsvLine(line);
+                        const tid = c[iTid];
+                        const tInfo = tripInfoMap.get(tid);
+                        if (!tInfo) return;
+
+                        const stopIdx = stopIdxById.get(c[iStop]);
+                        if (stopIdx === undefined) return;
+
+                        const depMin = parseTimeToMin(c[iDep] || c[iArr]);
+                        if (depMin < 0) return;
+
+                        // Накопление последовательности остановок текущего рейса
+                        if (tid !== curTid) {
+                            flushTripSeq();
+                            curTid = tid;
+                        }
+                        curTripSeq.push(stopIdx);
+
+                        // Начало и конец рейса для режима «По расписанию GTFS»
+                        let tm = tripTimings.get(tid);
+                        if (!tm) {
+                            tripTimings.set(tid, [depMin, depMin]);
+                        } else {
+                            if (depMin < tm[0]) tm[0] = depMin;
+                            if (depMin > tm[1]) tm[1] = depMin;
+                        }
+
+                        // Привязка маршрута к конкретной платформе
+                        stopRoutesSets[stopIdx].add(tInfo.rIdx);
+
+                        // Компактное дедуплицированное расписание по остановке
+                        const dMap = stopDepMaps[stopIdx];
+                        const dKey = `${depMin}_${tInfo.rIdx}_${tInfo.dirId}_${tInfo.hsIdx}`;
+                        const existing = dMap.get(dKey);
+                        if (existing) {
+                            existing[4] |= tInfo.mask;
+                        } else {
+                            dMap.set(dKey, [depMin, tInfo.rIdx, tInfo.dirId, tInfo.hsIdx, tInfo.mask]);
+                        }
+                    }, p => setProgress(40 + p * 42, `Индексация stop_times.txt: ${Math.round(p * 100)}%`));
+                    flushTripSeq();
+                }
+
+                // Финализация маршрутов на остановках и сортировка расписаний
+                setProgress(83, 'Сборка расписаний и направлений...');
+                const stopDepartures = new Array(stops.length);
+                for (let i = 0; i < stops.length; i++) {
+                    stops[i].routes = Array.from(stopRoutesSets[i]);
+                    const arr = Array.from(stopDepMaps[i].values());
+                    arr.sort((a, b) => a[0] - b[0]);
+                    stopDepartures[i] = arr;
+                }
+
+                // Привязка направлений к маршрутам
+                for (const rd of routeDirMeta.values()) {
+                    if (rd.bestStops.length > 0 || rd.shapeId) {
+                        routes[rd.rIdx].dirs.push({
+                            dirId: rd.dirId,
+                            name: rd.name,
+                            shapeId: rd.shapeId,
+                            stopIndices: rd.bestStops
+                        });
+                    }
+                }
+                routes.forEach(r => r.dirs.sort((a, b) => a.dirId - b.dirId));
+
+                // Сборка компактного массива активных рейсов для режима «По расписанию GTFS»
+                const activeTrips = [];
+                for (const [tid, tm] of tripTimings.entries()) {
+                    const tInfo = tripInfoMap.get(tid);
+                    if (!tInfo || tm[1] <= tm[0]) continue;
+                    let shapeId = tInfo.shapeId;
+                    if (!shapeId) {
+                        const rd = routeDirMeta.get(`${tInfo.rIdx}_${tInfo.dirId}`);
+                        if (rd && rd.bestStops && rd.bestStops.length >= 2) {
+                            shapeId = `__stops_${tInfo.rIdx}_${tInfo.dirId}`;
+                            if (!shapes[shapeId]) {
+                                shapes[shapeId] = rd.bestStops.map(sIdx => [stops[sIdx].lat, stops[sIdx].lon]);
+                            }
+                        }
+                    }
+                    if (!shapeId) continue;
+                    activeTrips.push([tm[0], tm[1], tInfo.rIdx, tInfo.dirId, tInfo.hsIdx, shapeId, tInfo.mask]);
+                }
+
+                // 7) shapes.txt (1.86 МБ — потоковый разбор с аккуратным прореживанием < 8м)
+                setProgress(86, 'Чтение геометрии shapes.txt...');
+                const shapes = {};
+                const shapesText = await readZipText(zip, 'shapes.txt');
+                if (shapesText) {
+                    const rawShapes = new Map();
+                    let iSid, iLat, iLon, iSeq;
+                    await streamLines(shapesText, 30000, (line, idx) => {
+                        if (idx === 0) {
+                            const h = parseCsvLine(line).map(x => x.trim());
+                            iSid = h.indexOf('shape_id');
+                            iLat = h.indexOf('shape_pt_lat');
+                            iLon = h.indexOf('shape_pt_lon');
+                            iSeq = h.indexOf('shape_pt_sequence');
+                            return;
+                        }
+                        const c = line.split(',');
+                        const sid = c[iSid];
+                        if (!neededShapes.has(sid)) return;
+                        const lat = parseFloat(c[iLat]);
+                        const lon = parseFloat(c[iLon]);
+                        if (!inBounds(lat, lon)) return;
+                        const seq = parseInt(c[iSeq], 10) || 0;
+                        let arr = rawShapes.get(sid);
+                        if (!arr) { arr = []; rawShapes.set(sid, arr); }
+                        arr.push([seq, lat, lon]);
+                    }, p => setProgress(86 + p * 10, `Обработка shapes.txt: ${Math.round(p * 100)}%`));
+
+                    // Сортировка и прореживание точек ближе 8 метров (сохраняя первую и последнюю)
+                    for (const [sid, pts] of rawShapes.entries()) {
+                        pts.sort((a, b) => a[0] - b[0]);
+                        const out = [];
+                        let lastLat = 0, lastLon = 0;
+                        for (let i = 0; i < pts.length; i++) {
+                            const lat = Math.round(pts[i][1] * 1e5) / 1e5;
+                            const lon = Math.round(pts[i][2] * 1e5) / 1e5;
+                            if (i === 0 || i === pts.length - 1 || haversineMeters(lastLat, lastLon, lat, lon) >= 8) {
+                                out.push([lat, lon]);
+                                lastLat = lat;
+                                lastLon = lon;
+                            }
+                        }
+                        if (out.length >= 2) shapes[sid] = out;
+                    }
+                }
+
+                // Удаляем маршруты, которые вообще не имеют остановок в Таллине/Харьюмаа (или оставляем с пометкой)
+                const meta = {
+                    fileName,
+                    loadedAt: new Date().toLocaleString('ru-RU'),
+                    feedInfo,
+                    agencies,
+                    stopsCount: stops.length,
+                    routesCount: routes.length,
+                    tripsCount: activeTrips.length,
+                    shapesCount: Object.keys(shapes).length,
+                    todayFallback
+                };
+
+                const payload = { meta, stops, routes, headsigns, stopDepartures, shapes, activeTrips };
+
+                setProgress(97, 'Сохранение индекса в IndexedDB...');
+                await saveGtfsToIDB(payload);
+
+                applyGtfsPayload(payload);
+                setProgress(100, 'Готово!', false);
+                closeWelcomeModal();
+                showToast(`Загружено: ${stops.length} остановок, ${routes.length} маршрутов`, 'success');
+            } catch (err) {
+                console.error('Ошибка разбора GTFS:', err);
+                setProgress(0, '', false);
+                showToast(`Ошибка чтения ZIP: ${err.message}`, 'error');
+            }
+        }
+
+        /** Загрузка разобранного индекса (из ZIP или мгновенно из IndexedDB) в state */
+        function applyGtfsPayload(payload) {
+            state.gtfsMeta = payload.meta;
+            state.stops = payload.stops;
+            state.routes = payload.routes;
+            state.headsigns = payload.headsigns;
+            state.stopDepartures = payload.stopDepartures;
+            state.shapes = payload.shapes;
+            state.activeTrips = payload.activeTrips || [];
+
+            state.stopIdxById.clear();
+            state.stops.forEach((s, idx) => state.stopIdxById.set(s.id, idx));
+
+            state.routeIdxById.clear();
+            state.routeIdxByKey.clear();
+            state.routes.forEach((r, idx) => {
+                state.routeIdxById.set(r.id, idx);
+                const key = `${r.cat}_${r.shortName.toUpperCase()}`;
+                if (!state.routeIdxByKey.has(key)) state.routeIdxByKey.set(key, idx);
+            });
+
+            // Предрасчёт кумулятивных дистанций по shapes для плавной интерполяции «По расписанию GTFS»
+            state.shapeCumDist.clear();
+            for (const [sid, pts] of Object.entries(state.shapes)) {
+                const dists = new Float32Array(pts.length);
+                let total = 0;
+                for (let i = 1; i < pts.length; i++) {
+                    total += haversineMeters(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
+                    dists[i] = total;
+                }
+                state.shapeCumDist.set(sid, { dists, total });
+            }
+
+            state.gtfsLoaded = true;
+            document.getElementById('sidebarSubtitle').textContent = `${state.stops.length} ост. • ${state.routes.length} маршр.`;
+
+            renderStopsOnMap();
+            renderRoutesList();
+            renderStopsList();
+            renderFeedInfoCard();
+            updateTopStatus();
+
+            if (state.trackingMode === 'schedule') {
+                updateScheduleVehicles();
+            }
+        }
+
+        /** Попытка скачать свежий tallinn.zip с eu-gtfs.remix.com через CORS-прокси */
+        async function fetchRemixGtfs() {
+            closeWelcomeModal();
+            closeSourcesModal();
+            setProgress(5, 'Загрузка eu-gtfs.remix.com/tallinn.zip...');
+
+            const urls = [];
+            if (state.customProxy) urls.push(buildProxyUrl(state.customProxy, REMIX_GTFS_URL));
+            urls.push(
+                `https://corsproxy.io/?url=${encodeURIComponent(REMIX_GTFS_URL)}`,
+                `https://api.allorigins.win/raw?url=${encodeURIComponent(REMIX_GTFS_URL)}`,
+                `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(REMIX_GTFS_URL)}`,
+                REMIX_GTFS_URL
+            );
+
+            for (let i = 0; i < urls.length; i++) {
+                try {
+                    setProgress(8 + i * 3, `Подключение к Remix GTFS (попытка ${i + 1}/${urls.length})...`);
+                    const ctrl = new AbortController();
+                    const t = setTimeout(() => ctrl.abort(), 25000);
+                    const res = await fetch(urls[i], { signal: ctrl.signal });
+                    clearTimeout(t);
+                    if (!res.ok) continue;
+                    const buf = await res.arrayBuffer();
+                    const head = new Uint8Array(buf, 0, 4);
+                    if (head[0] === 0x50 && head[1] === 0x4B) {
+                        await parseGtfsArchive(buf, 'tallinn.zip (Remix)');
+                        return;
+                    }
+                } catch {}
+            }
+            setProgress(0, '', false);
+            showToast('Не удалось скачать tallinn.zip из-за CORS. Выберите локальный tallinn (1).zip.', 'warning');
+            openWelcomeModal();
+        }
+
+        // ---------------------------------------------------------------------
+        // 6. КАРТА OPENSTREETMAP (LEAFLET + CANVAS ОСТАНОВКИ + ПОДПИСИ)
+        // ---------------------------------------------------------------------
+        function initMap() {
+            state.map = L.map('map', {
+                center: TALLINN_CENTER,
+                zoom: DEFAULT_ZOOM,
+                zoomControl: false,
+                preferCanvas: true
+            });
+
+            state.tileLayers.osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                maxZoom: 19,
+                attribution: '&copy; OpenStreetMap contributors'
+            });
+            state.tileLayers.light = L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+                maxZoom: 19,
+                attribution: '&copy; OpenStreetMap &copy; CARTO'
+            });
+            state.tileLayers.dark = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+                maxZoom: 19,
+                attribution: '&copy; OpenStreetMap &copy; CARTO'
+            });
+
+            state.tileLayers.osm.addTo(state.map);
+
+            state.canvasRenderer = L.canvas({ padding: 0.5 });
+            state.stopsLayer = L.layerGroup().addTo(state.map);
+            state.stopLabelsLayer = L.layerGroup().addTo(state.map);
+            state.routeOverlayLayer = L.layerGroup().addTo(state.map);
+            state.vehiclesLayer = L.layerGroup().addTo(state.map);
+
+            state.map.on('moveend zoomend', renderVisibleStopLabels);
+            state.map.on('dragstart', () => {
+                if (state.followingVehicleId) {
+                    state.followingVehicleId = null;
+                    refreshVehicleSelectedStyles();
+                }
+            });
+
+            window.addEventListener('resize', () => state.map && state.map.invalidateSize());
+            setTimeout(() => state.map.invalidateSize(), 150);
+        }
+
+        function setMapLayer(key) {
+            if (!state.tileLayers[key] || state.currentLayer === key) return;
+            state.map.removeLayer(state.tileLayers[state.currentLayer]);
+            state.tileLayers[key].addTo(state.map);
+            state.currentLayer = key;
+
+            document.getElementById('map').classList.toggle('dark-map', key === 'dark');
+            document.body.classList.toggle('dark-theme', key === 'dark');
+            document.querySelectorAll('.layer-btn').forEach(btn => {
+                const active = btn.dataset.layer === key;
+                btn.className = active
+                    ? 'layer-btn px-3 py-1.5 text-[11px] font-semibold liquid-btn-active'
+                    : 'layer-btn px-3 py-1.5 rounded-full text-[11px] font-semibold text-slate-800 hover:bg-white/60 transition';
+            });
+        }
+
+        function renderStopsOnMap() {
+            state.stopsLayer.clearLayers();
+            state.stopLabelsLayer.clearLayers();
+            if (!state.showStops || !state.gtfsLoaded) return;
+
+            for (let i = 0; i < state.stops.length; i++) {
+                const s = state.stops[i];
+                const hasRoutes = s.routes && s.routes.length > 0;
+                const marker = L.circleMarker([s.lat, s.lon], {
+                    renderer: state.canvasRenderer,
+                    radius: hasRoutes ? 4.5 : 3,
+                    color: '#ffffff',
+                    weight: 1.5,
+                    fillColor: hasRoutes ? '#0066cc' : '#94a3b8',
+                    fillOpacity: 0.92
+                });
+                marker.on('click', () => openStopDrawer(i));
+                marker.addTo(state.stopsLayer);
+            }
+            renderVisibleStopLabels();
+        }
+
+        function renderVisibleStopLabels() {
+            state.stopLabelsLayer.clearLayers();
+            if (!state.showStops || !state.gtfsLoaded) return;
+            if (state.map.getZoom() < 15) return;
+
+            const bounds = state.map.getBounds().pad(0.05);
+            let shown = 0;
+            for (let i = 0; i < state.stops.length; i++) {
+                const s = state.stops[i];
+                if (!bounds.contains([s.lat, s.lon])) continue;
+                const codeHtml = s.code ? `<span class="stop-label-code">${esc(s.code)}</span>` : '';
+                L.marker([s.lat, s.lon], {
+                    interactive: false,
+                    icon: L.divIcon({
+                        className: '',
+                        html: `<div class="stop-label">${esc(s.name)}${codeHtml}</div>`,
+                        iconSize: [0, 0]
+                    })
+                }).addTo(state.stopLabelsLayer);
+                shown++;
+                if (shown >= 140) break;
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 7. ЛИНИЯ МАРШРУТА ИЗ SHAPES.TXT И ПОСЛЕДОВАТЕЛЬНОСТЬ ОСТАНОВОК
+        // ---------------------------------------------------------------------
+        function selectRoute(routeIdx, dirIdx = 0) {
+            const route = state.routes[routeIdx];
+            if (!route) return;
+
+            state.selectedRouteIdx = routeIdx;
+            state.selectedDirIdx = Math.min(dirIdx, Math.max(0, route.dirs.length - 1));
+
+            // Открываем панель деталей маршрута в сайдбаре
+            document.getElementById('routeDetailPanel').classList.remove('hidden');
+            document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
+
+            const badge = document.getElementById('routeDetailBadge');
+            badge.textContent = route.shortName;
+            badge.style.backgroundColor = route.color;
+            document.getElementById('routeDetailTitle').textContent = route.longName || `Маршрут ${route.shortName}`;
+            document.getElementById('routeDetailSub').textContent = CAT_META[route.cat]?.label || 'Транспорт';
+
+            // Кнопки направлений (из directions.txt + trip_headsign)
+            const dirWrap = document.getElementById('routeDirectionsWrap');
+            dirWrap.innerHTML = route.dirs.map((d, idx) => {
+                const active = idx === state.selectedDirIdx;
+                return `
+                    <button onclick="window.__selectRouteDir(${idx})"
+                        class="w-full text-left px-2.5 py-1.5 rounded-xl text-[11px] font-semibold transition truncate ${active ? 'bg-blue-600 text-white shadow' : 'bg-white/10 text-slate-200 hover:bg-white/20'}">
+                        → ${esc(d.name)}
+                    </button>
+                `;
+            }).join('');
+
+            drawSelectedRouteOnMap();
+            renderRouteStopsSequence();
+        }
+
+        function drawSelectedRouteOnMap() {
+            state.routeOverlayLayer.clearLayers();
+            if (state.selectedRouteIdx === null) return;
+            const route = state.routes[state.selectedRouteIdx];
+            const dir = route?.dirs[state.selectedDirIdx];
+            if (!dir) return;
+
+            const pts = dir.shapeId ? state.shapes[dir.shapeId] : null;
+            if (pts && pts.length >= 2) {
+                L.polyline(pts, {
+                    color: '#ffffff',
+                    weight: 7,
+                    opacity: 0.9,
+                    lineCap: 'round',
+                    lineJoin: 'round'
+                }).addTo(state.routeOverlayLayer);
+
+                const mainLine = L.polyline(pts, {
+                    color: route.color,
+                    weight: 4,
+                    opacity: 0.95,
+                    lineCap: 'round',
+                    lineJoin: 'round'
+                }).addTo(state.routeOverlayLayer);
+
+                state.map.fitBounds(mainLine.getBounds(), { padding: [50, 50], maxZoom: 15 });
+            }
+
+            // Точки остановок выбранного направления
+            dir.stopIndices.forEach((sIdx, order) => {
+                const s = state.stops[sIdx];
+                if (!s) return;
+                const isEnd = order === 0 || order === dir.stopIndices.length - 1;
+                L.circleMarker([s.lat, s.lon], {
+                    radius: isEnd ? 6.5 : 4.5,
+                    color: route.color,
+                    weight: 2.5,
+                    fillColor: '#ffffff',
+                    fillOpacity: 1
+                }).on('click', () => openStopDrawer(sIdx)).addTo(state.routeOverlayLayer);
+            });
+        }
+
+        function renderRouteStopsSequence() {
+            const listEl = document.getElementById('routeStopsSeqList');
+            const route = state.routes[state.selectedRouteIdx];
+            const dir = route?.dirs[state.selectedDirIdx];
+            if (!dir || dir.stopIndices.length === 0) {
+                listEl.innerHTML = '<div class="text-xs text-slate-400 text-center py-8">Нет данных об остановках направления</div>';
+                return;
+            }
+            document.getElementById('routeStopsCountLabel').textContent = `Остановок: ${dir.stopIndices.length}`;
+            listEl.innerHTML = dir.stopIndices.map((sIdx, i) => {
+                const s = state.stops[sIdx];
+                if (!s) return '';
+                return `
+                    <button onclick="window.__openStop(${sIdx})"
+                        class="w-full text-left px-2.5 py-2 rounded-xl hover:bg-slate-100 flex items-center gap-2.5 transition">
+                        <span class="w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0 text-white" style="background:${route.color}">${i + 1}</span>
+                        <div class="min-w-0 flex-1">
+                            <div class="text-xs font-semibold text-slate-800 truncate">${esc(s.name)}</div>
+                            ${s.code ? `<div class="text-[10px] text-slate-400 font-mono">Код ${esc(s.code)}</div>` : ''}
+                        </div>
+                    </button>
+                `;
+            }).join('');
+        }
+
+        function clearRouteSelection() {
+            state.selectedRouteIdx = null;
+            state.routeOverlayLayer.clearLayers();
+            document.getElementById('routeDetailPanel').classList.add('hidden');
+            document.getElementById(`tab-${state.activeTab}`).classList.remove('hidden');
+        }
+
+        // ---------------------------------------------------------------------
+        // 8. КАРТОЧКА ОСТАНОВКИ (БЛИЖАЙШИЕ / LIVE + ПОЛНОЕ РАСПИСАНИЕ НА ДЕНЬ)
+        // ---------------------------------------------------------------------
+        function setBottomDockVisible(visible) {
+            const dock = document.getElementById('bottomDock');
+            if (dock) dock.classList.toggle('dock-hidden', !visible);
+        }
+
+        function openStopDrawer(stopIdx) {
+            const s = state.stops[stopIdx];
+            if (!s) return;
+
+            state.selectedStopIdx = stopIdx;
+            state.stopRouteFilterIdx = null;
+
+            document.getElementById('stopDrawer').classList.remove('hidden');
+            setBottomDockVisible(false);
+            document.getElementById('stopDrawerName').textContent = s.name;
+            document.getElementById('stopDrawerCode').textContent = s.code ? `Код ${s.code}` : 'Без кода';
+            document.getElementById('stopDrawerId').textContent = `stop_id ${s.id}`;
+            document.getElementById('stopDrawerCoords').textContent = `${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}`;
+            document.getElementById('stopGoogleMapsLink').href = `https://www.google.com/maps/search/?api=1&query=${s.lat},${s.lon}`;
+
+            state.map.panTo([s.lat, s.lon], { animate: true });
+            renderStopRouteBadges();
+            renderStopContent();
+            closeMobileSidebar();
+        }
+
+        function renderStopRouteBadges() {
+            const s = state.stops[state.selectedStopIdx];
+            const wrap = document.getElementById('stopDrawerRoutes');
+            const clearBtn = document.getElementById('clearStopRouteFilterBtn');
+            if (!s) return;
+
+            clearBtn.classList.toggle('hidden', state.stopRouteFilterIdx === null);
+
+            if (!s.routes || s.routes.length === 0) {
+                wrap.innerHTML = '<span class="text-xs text-slate-400">Нет активных маршрутов в GTFS</span>';
+                return;
+            }
+
+            const sorted = s.routes
+                .map(idx => ({ idx, r: state.routes[idx] }))
+                .filter(x => x.r)
+                .sort((a, b) => sortRoutesNatural(a.r, b.r));
+
+            wrap.innerHTML = sorted.map(({ idx, r }) => {
+                const selected = state.stopRouteFilterIdx === idx;
+                return `
+                    <button onclick="window.__filterStopByRoute(${idx})"
+                        class="px-2.5 py-1 rounded-lg text-xs font-bold text-white transition active:scale-95 ${selected ? 'ring-2 ring-white scale-105' : 'opacity-90 hover:opacity-100'}"
+                        style="background-color: ${r.color}">
+                        ${esc(r.shortName)}
+                    </button>
+                `;
+            }).join('');
+        }
+
+        function getFilteredStopDepartures(stopIdx) {
+            const all = state.stopDepartures[stopIdx] || [];
+            const bit = DAY_BIT[state.selectedDayProfile] || DAY_BIT.today;
+            const filterR = state.stopRouteFilterIdx;
+
+            const out = [];
+            for (let i = 0; i < all.length; i++) {
+                const item = all[i]; // [depMin, routeIdx, dirId, headsignIdx, mask]
+                if (!(item[4] & bit)) continue;
+                if (filterR !== null && item[1] !== filterR) continue;
+                out.push(item);
+            }
+            return out;
+        }
+
+        function renderStopContent() {
+            if (state.selectedStopIdx === null) return;
+            const dt = getTallinnDateTime();
+            document.getElementById('stopTallinnClock').textContent = `Таллин ${dt.hhmm}`;
+
+            renderApproachingVehicles();
+            renderUpcomingDepartures(dt);
+            renderFullDaySchedule(dt);
+        }
+
+        /** Приближающиеся машины к выбранной остановке (строго маршруты платформы + азимут к остановке) */
+        function renderApproachingVehicles() {
+            const s = state.stops[state.selectedStopIdx];
+            const listEl = document.getElementById('approachingVehiclesList');
+            const headerEl = document.getElementById('approachingHeaderLabel');
+            if (!s) return;
+
+            headerEl.textContent = state.trackingMode === 'schedule'
+                ? 'Приближается (по расписанию GTFS)'
+                : 'Приближается по Live GPS';
+
+            const stopRouteSet = new Set(s.routes);
+            const approaching = [];
+
+            for (const v of state.vehicles.values()) {
+                if (v.routeIdx === null || !stopRouteSet.has(v.routeIdx)) continue;
+                if (state.stopRouteFilterIdx !== null && v.routeIdx !== state.stopRouteFilterIdx) continue;
+
+                const dist = haversineMeters(v.lat, v.lon, s.lat, s.lon);
+                if (dist > 3500) continue;
+
+                // Проверка направления движения к остановке (в пределах ±85° или совсем рядом < 120м)
+                if (dist > 120 && v.heading !== 999) {
+                    const brgToStop = calcBearing(v.lat, v.lon, s.lat, s.lon);
+                    if (angleDiff(v.heading, brgToStop) > 85) continue;
+                }
+                const etaMin = Math.max(0, Math.round(dist / 360)); // ~21.6 км/ч средняя скорость по городу
+                approaching.push({ v, dist, etaMin });
+            }
+
+            approaching.sort((a, b) => a.dist - b.dist);
+
+            if (approaching.length === 0) {
+                listEl.innerHTML = `<div class="text-xs text-slate-400 bg-slate-50 rounded-xl p-3 border border-slate-100">
+                    ${state.trackingMode === 'gps' && state.gpsStatus !== 'online'
+                        ? 'Live GPS не подключён. Включите режим «По расписанию GTFS» или проверьте «Диагностика GPS».'
+                        : 'Сейчас нет приближающегося транспорта в радиусе 3.5 км.'}
+                </div>`;
+                return;
+            }
+
+            listEl.innerHTML = approaching.slice(0, 8).map(({ v, dist, etaMin }) => `
+                <button onclick="window.__followVehicle('${esc(v.id)}')"
+                    class="w-full text-left p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50 border border-slate-200/80 flex items-center justify-between gap-2 transition">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <span class="px-2 py-0.5 rounded-lg text-xs font-bold text-white shrink-0" style="background:${v.color}">${esc(v.line)}</span>
+                        <div class="min-w-0">
+                            <div class="text-xs font-semibold text-slate-800 truncate">${esc(v.dest || 'В направлении остановки')}</div>
+                            <div class="text-[10px] text-slate-500">${Math.round(dist)} м • ${v.isSim ? 'по расписанию' : 'Live GPS'}</div>
+                        </div>
+                    </div>
+                    <span class="px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-bold shrink-0 tabular-nums">
+                        ${etaMin <= 0 ? 'сейчас' : `~${etaMin} мин`}
+                    </span>
+                </button>
+            `).join('');
+        }
+
+        /** Ближайшие отправления на 60 минут с обратным отсчётом */
+        function renderUpcomingDepartures(dt) {
+            const listEl = document.getElementById('upcomingDeparturesList');
+            const badgeEl = document.getElementById('upcomingCountBadge');
+            const deps = getFilteredStopDepartures(state.selectedStopIdx);
+
+            const nowMin = dt.minFloor;
+            const upcoming = deps.filter(d => d[0] >= nowMin && d[0] <= nowMin + 60);
+            badgeEl.textContent = upcoming.length ? `${upcoming.length} рейс.` : '';
+
+            if (upcoming.length === 0) {
+                listEl.innerHTML = '<div class="text-xs text-slate-400 bg-slate-50 rounded-xl p-3 border border-slate-100">В ближайшие 60 минут отправлений по расписанию нет. Откройте «Расписание на день».</div>';
+                return;
+            }
+
+            listEl.innerHTML = upcoming.slice(0, 25).map(d => {
+                const r = state.routes[d[1]];
+                const hs = state.headsigns[d[3]] || '';
+                const diff = d[0] - nowMin;
+                const remText = diff <= 0 ? 'сейчас' : `через ${diff} мин`;
+                return `
+                    <div class="p-2.5 rounded-xl bg-white border border-slate-200/80 flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <span class="px-2 py-0.5 rounded-lg text-xs font-bold text-white shrink-0" style="background:${r.color}">${esc(r.shortName)}</span>
+                            <div class="min-w-0">
+                                <div class="text-xs font-semibold text-slate-800 truncate">${esc(hs)}</div>
+                                <div class="text-[11px] font-mono text-slate-500">${minToHHMM(d[0])}</div>
+                            </div>
+                        </div>
+                        <span class="px-2.5 py-1 rounded-lg ${diff <= 5 ? 'bg-blue-600 text-white' : 'bg-blue-50 text-blue-800'} text-xs font-bold shrink-0 tabular-nums">
+                            ${remText}
+                        </span>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        /** Полное прокручиваемое расписание на выбранный день с подсветкой ближайшего рейса */
+        function renderFullDaySchedule(dt) {
+            const container = document.getElementById('stopTabFullDay');
+            const deps = getFilteredStopDepartures(state.selectedStopIdx);
+            if (deps.length === 0) {
+                container.innerHTML = '<div class="text-xs text-slate-400 text-center py-10">Нет рейсов для выбранного дня и фильтра.</div>';
+                return;
+            }
+
+            const nowMin = dt.minFloor;
+            let nextMarked = false;
+
+            container.innerHTML = deps.map(d => {
+                const r = state.routes[d[1]];
+                const hs = state.headsigns[d[3]] || '';
+                const isPast = d[0] < nowMin;
+                const isNext = !isPast && !nextMarked;
+                if (isNext) nextMarked = true;
+
+                return `
+                    <div ${isNext ? 'id="nextScheduleRow"' : ''}
+                        class="px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 border ${isNext ? 'bg-blue-50 border-blue-400 shadow-sm' : (isPast ? 'bg-slate-50/60 border-transparent opacity-55' : 'bg-white border-slate-100')}">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <span class="font-mono text-xs font-bold ${isNext ? 'text-blue-700' : 'text-slate-800'} w-11 shrink-0">${minToHHMM(d[0])}</span>
+                            <span class="px-2 py-0.5 rounded-md text-[11px] font-bold text-white shrink-0" style="background:${r.color}">${esc(r.shortName)}</span>
+                            <span class="text-xs text-slate-700 truncate">${esc(hs)}</span>
+                        </div>
+                        ${isNext ? `<span class="text-[10px] font-bold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-md shrink-0">Ближайший</span>` : ''}
+                    </div>
+                `;
+            }).join('');
+        }
+
+        // ---------------------------------------------------------------------
+        // 9. МНОГОКАНАЛЬНЫЙ LIVE GPS + ЧЕСТНЫЙ РЕЖИМ «ПО РАСПИСАНИЮ GTFS»
+        // ---------------------------------------------------------------------
+        function buildProxyUrl(proxyTemplate, targetUrl) {
+            const p = proxyTemplate.trim();
+            if (!p) return null;
+            if (p.includes('{url}')) return p.replace('{url}', encodeURIComponent(targetUrl));
+            if (p.endsWith('=') || p.endsWith('?')) return p + encodeURIComponent(targetUrl);
+            if (p.endsWith('/')) return p + targetUrl;
+            return `${p}?url=${encodeURIComponent(targetUrl)}`;
+        }
+
+        function webMercatorToLatLon(x, y) {
+            return {
+                lon: (x / 20037508.34) * 180,
+                lat: (Math.atan(Math.exp((y / 20037508.34) * Math.PI)) * 360 / Math.PI) - 90
+            };
+        }
+
+        function normalizeCoords(rawA, rawB, isMercator = false) {
+            if (isNaN(rawA) || isNaN(rawB)) return null;
+            if (isMercator || (Math.abs(rawA) > 1e6 && Math.abs(rawB) > 5e6)) {
+                const wm = webMercatorToLatLon(rawA, rawB);
+                if (inBounds(wm.lat, wm.lon)) return wm;
+            }
+            const a = Math.abs(rawA) > 1000 ? rawA / 1e6 : rawA;
+            const b = Math.abs(rawB) > 1000 ? rawB / 1e6 : rawB;
+            if (inBounds(b, a)) return { lat: b, lon: a }; // lon, lat (формат gps.txt)
+            if (inBounds(a, b)) return { lat: a, lon: b }; // lat, lon
+            return null;
+        }
+
+        function mapTltTypeToCat(tltType, line) {
+            const t = parseInt(tltType, 10);
+            if (t === 3) return 'tram';
+            if (t === 1) return 'trolley';
+            if (t === 7 || /^9[1-6]$/.test(line)) return 'night';
+            if (t === 4 || t === 10 || /^[1-9]\d{2}/.test(line)) return 'train';
+            return 'bus';
+        }
+
+        function findRouteIdxForVehicle(cat, line) {
+            const up = String(line || '').trim().toUpperCase();
+            const direct = state.routeIdxByKey.get(`${cat}_${up}`);
+            if (direct !== undefined) return direct;
+            // Запасной поиск по номеру среди всех категорий
+            for (const c of ['bus', 'tram', 'trolley', 'night', 'train']) {
+                const alt = state.routeIdxByKey.get(`${c}_${up}`);
+                if (alt !== undefined) return alt;
+            }
+            return null;
+        }
+
+        function parseGpsTxt(text) {
+            if (!text || typeof text !== 'string') return [];
+            const lines = text.split(/\r?\n/);
+            const out = [];
+            for (let i = 0; i < lines.length; i++) {
+                const raw = lines[i].trim();
+                if (!raw || raw.startsWith('<')) continue;
+                const c = raw.split(',');
+                if (c.length < 7) continue;
+                const line = (c[1] || '').trim();
+                const id = (c[6] || '').trim();
+                if (!line || !id) continue;
+                const coords = normalizeCoords(parseFloat(c[2]), parseFloat(c[3]), false);
+                if (!coords) continue;
+
+                const cat = mapTltTypeToCat(c[0], line);
+                const rIdx = findRouteIdxForVehicle(cat, line);
+                const color = rIdx !== null ? state.routes[rIdx].color : CAT_META[cat].color;
+                const hdgRaw = parseInt(c[5], 10);
+                const heading = (!isNaN(hdgRaw) && hdgRaw >= 0 && hdgRaw <= 359) ? hdgRaw : 999;
+
+                out.push({
+                    id,
+                    cat,
+                    line,
+                    color,
+                    lat: coords.lat,
+                    lon: coords.lon,
+                    heading,
+                    dest: (c[9] || '').trim(),
+                    routeIdx: rIdx,
+                    isSim: false
+                });
+            }
+            return out;
+        }
+
+        function parseArcGisJson(json) {
+            if (!json || !Array.isArray(json.features)) return [];
+            const sr = json.spatialReference || {};
+            const isMerc = sr.wkid === 3857 || sr.latestWkid === 3857;
+            const out = [];
+            for (let i = 0; i < json.features.length; i++) {
+                const f = json.features[i];
+                const attrs = f.attributes || {};
+                const geom = f.geometry || {};
+                const lo = {};
+                Object.keys(attrs).forEach(k => { lo[k.toLowerCase()] = attrs[k]; });
+
+                const rx = geom.x !== undefined ? Number(geom.x) : Number(lo.lon ?? lo.lng ?? lo.x);
+                const ry = geom.y !== undefined ? Number(geom.y) : Number(lo.lat ?? lo.y);
+                const coords = normalizeCoords(rx, ry, isMerc);
+                if (!coords) continue;
+
+                const line = String(lo.line ?? lo.liin ?? lo.route ?? lo.nr ?? '').trim();
+                if (!line) continue;
+                const cat = mapTltTypeToCat(lo.type ?? lo.liik ?? 2, line);
+                const rIdx = findRouteIdxForVehicle(cat, line);
+                const color = rIdx !== null ? state.routes[rIdx].color : CAT_META[cat].color;
+                const id = String(lo.id ?? lo.vehicle_id ?? lo.objectid ?? `ag_${i}`);
+                const hdgRaw = parseInt(lo.heading ?? lo.direction ?? lo.suund ?? 999, 10);
+
+                out.push({
+                    id,
+                    cat,
+                    line,
+                    color,
+                    lat: coords.lat,
+                    lon: coords.lon,
+                    heading: (!isNaN(hdgRaw) && hdgRaw >= 0 && hdgRaw <= 359) ? hdgRaw : 999,
+                    dest: String(lo.destination ?? lo.dest ?? '').trim(),
+                    routeIdx: rIdx,
+                    isSim: false
+                });
+            }
+            return out;
+        }
+
+        function getGpsChannels() {
+            const ts = Date.now();
+            const target = `${GPS_URL}?_t=${ts}`;
+            const enc = encodeURIComponent(target);
+            const list = [];
+            if (state.customProxy) {
+                const cUrl = buildProxyUrl(state.customProxy, target);
+                if (cUrl) list.push({ id: 'custom', name: 'Свой CORS-прокси', url: cUrl, parser: 'gps_raw' });
+            }
+            list.push(
+                { id: 'local8080',  name: 'Локальный Python (127.0.0.1:8080)', url: `http://127.0.0.1:8080/?url=${enc}`, parser: 'gps_raw' },
+                { id: 'allorigins', name: 'allorigins.win/get', url: `https://api.allorigins.win/get?url=${enc}`, parser: 'allorigins_json' },
+                { id: 'codetabs',   name: 'codetabs.com',       url: `https://api.codetabs.com/v1/proxy?quest=${enc}`, parser: 'gps_raw' },
+                { id: 'corsproxy',  name: 'corsproxy.io',       url: `https://corsproxy.io/?url=${enc}`, parser: 'gps_raw' },
+                { id: 'corslol',    name: 'api.cors.lol',       url: `https://api.cors.lol/?url=${enc}`, parser: 'gps_raw' },
+                { id: 'direct',     name: 'Прямой gps.txt',     url: target, parser: 'gps_raw' },
+                { id: 'arcgis',     name: 'ArcGIS Таллин',      url: `${ARCGIS_GPS_URL}&_t=${ts}`, parser: 'arcgis_json' }
+            );
+            return list;
+        }
+
+        async function fetchOneGpsChannel(ch) {
+            const t0 = performance.now();
+            state.gpsChannelStats.set(ch.id, { id: ch.id, name: ch.name, status: 'testing', detail: 'Проверка...', count: 0, latencyMs: null });
+            renderGpsDiagTable();
+
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 7500);
+            try {
+                const res = await fetch(ch.url, { signal: ctrl.signal, cache: 'no-store' });
+                clearTimeout(timer);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+                let vehicles = [];
+                if (ch.parser === 'allorigins_json') {
+                    const j = await res.json();
+                    vehicles = parseGpsTxt(j && j.contents ? j.contents : '');
+                } else if (ch.parser === 'arcgis_json') {
+                    vehicles = parseArcGisJson(await res.json());
+                } else {
+                    vehicles = parseGpsTxt(await res.text());
+                }
+
+                const latencyMs = Math.round(performance.now() - t0);
+                if (vehicles.length < 1) throw new Error('Пустой ответ');
+
+                state.gpsChannelStats.set(ch.id, { id: ch.id, name: ch.name, status: 'ok', detail: 'OK', count: vehicles.length, latencyMs });
+                renderGpsDiagTable();
+                return { channel: ch, vehicles };
+            } catch (err) {
+                clearTimeout(timer);
+                const latencyMs = Math.round(performance.now() - t0);
+                let reason = err?.message || 'Ошибка';
+                if (err?.name === 'AbortError') reason = 'Таймаут';
+                else if (/failed to fetch|networkerror|load failed/i.test(reason)) reason = 'CORS / Сеть';
+
+                state.gpsChannelStats.set(ch.id, { id: ch.id, name: ch.name, status: 'error', detail: reason, count: 0, latencyMs });
+                renderGpsDiagTable();
+                throw new Error(reason);
+            }
+        }
+
+        async function pollLiveGps(forceRace = false) {
+            if (state.trackingMode !== 'gps' && !forceRace) return;
+            if (state.gpsRaceInFlight) return;
+
+            const channels = getGpsChannels();
+            if (!forceRace && state.activeGpsChannelId) {
+                const active = channels.find(c => c.id === state.activeGpsChannelId);
+                if (active) {
+                    try {
+                        const res = await fetchOneGpsChannel(active);
+                        onGpsSuccess(res);
+                        return;
+                    } catch {
+                        state.activeGpsChannelId = null;
+                    }
+                }
+            }
+
+            state.gpsRaceInFlight = true;
+            if (state.gpsStatus !== 'online') {
+                state.gpsStatus = 'searching';
+                updateTopStatus();
+            }
+
+            try {
+                const winner = await Promise.any(channels.map(ch => fetchOneGpsChannel(ch)));
+                onGpsSuccess(winner);
+            } catch {
+                state.gpsStatus = 'offline';
+                state.activeGpsChannelId = null;
+                state.activeGpsChannelName = '';
+                if (state.trackingMode === 'gps') {
+                    document.getElementById('gpsCorsBanner').classList.remove('hidden');
+                }
+                updateTopStatus();
+                renderVehiclesList();
+            } finally {
+                state.gpsRaceInFlight = false;
+            }
+        }
+
+        function onGpsSuccess(res) {
+            state.gpsStatus = 'online';
+            state.activeGpsChannelId = res.channel.id;
+            state.activeGpsChannelName = res.channel.name;
+            state.lastGpsUpdateStr = getTallinnDateTime().hhmmss;
+            document.getElementById('gpsCorsBanner').classList.add('hidden');
+            if (state.trackingMode === 'gps') {
+                syncVehiclesOnMap(res.vehicles);
+            }
+            updateTopStatus();
+        }
+
+        /** Вычисление точного положения активных рейсов вдоль shapes.txt по текущему времени Таллина */
+        function interpolateAlongShape(shapeId, frac) {
+            const pts = state.shapes[shapeId];
+            const meta = state.shapeCumDist.get(shapeId);
+            if (!pts || !meta || meta.total <= 0) return null;
+
+            const targetD = Math.max(0, Math.min(1, frac)) * meta.total;
+            const dists = meta.dists;
+
+            // Бинарный поиск сегмента полилинии
+            let lo = 0, hi = dists.length - 1;
+            while (lo < hi - 1) {
+                const mid = (lo + hi) >> 1;
+                if (dists[mid] <= targetD) lo = mid;
+                else hi = mid;
+            }
+            const segLen = dists[hi] - dists[lo];
+            const t = segLen > 0 ? (targetD - dists[lo]) / segLen : 0;
+            const lat = pts[lo][0] + (pts[hi][0] - pts[lo][0]) * t;
+            const lon = pts[lo][1] + (pts[hi][1] - pts[lo][1]) * t;
+            const heading = calcBearing(pts[lo][0], pts[lo][1], pts[hi][0], pts[hi][1]);
+            return { lat, lon, heading };
+        }
+
+        function collectScheduleVehicles(nowMin, bit, ignoreMask = false) {
+            const list = [];
+            for (let i = 0; i < state.activeTrips.length; i++) {
+                const tr = state.activeTrips[i]; // [startMin, endMin, rIdx, dirId, hsIdx, shapeId, mask]
+                if (!ignoreMask && !(tr[6] & bit)) continue;
+                const start = tr[0];
+                const end = tr[1];
+                const active = (nowMin >= start && nowMin <= end) ||
+                               (end >= 1440 && nowMin + 1440 >= start && nowMin + 1440 <= end);
+                if (!active) continue;
+
+                const cur = nowMin >= start ? nowMin : nowMin + 1440;
+                const frac = (cur - start) / Math.max(0.1, end - start);
+                const pos = interpolateAlongShape(tr[5], frac);
+                if (!pos) continue;
+
+                const r = state.routes[tr[2]];
+                if (!r) continue;
+                list.push({
+                    id: `sim_${i}`,
+                    cat: r.cat,
+                    line: r.shortName,
+                    color: r.color,
+                    lat: pos.lat,
+                    lon: pos.lon,
+                    heading: pos.heading,
+                    dest: state.headsigns[tr[4]] || r.longName || '',
+                    routeIdx: tr[2],
+                    isSim: true
+                });
+            }
+            return list;
+        }
+
+        function updateScheduleVehicles() {
+            if (state.trackingMode !== 'schedule' || !state.gtfsLoaded) return;
+            const dt = getTallinnDateTime();
+            const nowMin = dt.totalMin;
+            const bit = DAY_BIT[state.selectedDayProfile] || DAY_BIT.today;
+
+            let list = collectScheduleVehicles(nowMin, bit, false);
+            if (list.length === 0 && state.activeTrips.length > 0) {
+                // Фоллбэк для ночных часов/несовпадения календаря: пробуем любой день недели
+                list = collectScheduleVehicles(nowMin, 0, true);
+            }
+            if (list.length === 0 && state.activeTrips.length > 0) {
+                // Если в текущую минуту нет активных рейсов, берём срез из середины дня (08:15)
+                list = collectScheduleVehicles(8 * 60 + 15, 0, true).slice(0, 120);
+            }
+
+            state.lastGpsUpdateStr = dt.hhmmss;
+            syncVehiclesOnMap(list);
+            updateTopStatus();
+        }
+
+        function setTrackingMode(mode) {
+            if (mode === 'schedule' && !state.gtfsLoaded) {
+                showToast('Сначала загрузите tallinn (1).zip для режима по расписанию', 'warning');
+                openWelcomeModal();
+                return;
+            }
+            state.trackingMode = mode;
+            clearAllVehicles();
+
+            const badge = document.getElementById('scheduleModeBadge');
+            const btnLabel = document.getElementById('toggleTrackingModeLabel');
+            const corsBanner = document.getElementById('gpsCorsBanner');
+
+            if (mode === 'schedule') {
+                badge.classList.remove('hidden');
+                btnLabel.textContent = 'Переключить на Live GPS';
+                corsBanner.classList.add('hidden');
+                updateScheduleVehicles();
+                if (!state.simTimer) state.simTimer = setInterval(updateScheduleVehicles, SCHEDULE_SIM_MS);
+            } else {
+                badge.classList.add('hidden');
+                btnLabel.textContent = 'По расписанию GTFS';
+                if (state.simTimer) { clearInterval(state.simTimer); state.simTimer = null; }
+                pollLiveGps(true);
+            }
+            updateTopStatus();
+            if (state.selectedStopIdx !== null) renderApproachingVehicles();
+        }
+
+        function clearAllVehicles() {
+            for (const v of state.vehicles.values()) {
+                if (v.marker) state.vehiclesLayer.removeLayer(v.marker);
+            }
+            state.vehicles.clear();
+            state.followingVehicleId = null;
+        }
+
+        // ---------------------------------------------------------------------
+        // 10. МАРКЕРЫ И ПЛАВНАЯ АНИМАЦИЯ ТРАНСПОРТА
+        // ---------------------------------------------------------------------
+        function createVehicleIcon(v, isSelected) {
+            const arrow = v.heading !== 999
+                ? `<div class="veh-arrow-ring" style="transform: rotate(${v.heading}deg); color: ${v.color};"><div class="veh-arrow"></div></div>`
+                : '';
+            return L.divIcon({
+                className: '',
+                html: `<div class="veh-wrap ${v.isSim ? 'is-sim' : ''} ${isSelected ? 'is-selected' : ''}">
+                    ${arrow}
+                    <div class="veh-badge" style="background-color:${v.color};">${esc(v.line)}</div>
+                </div>`,
+                iconSize: [36, 36],
+                iconAnchor: [18, 18]
+            });
+        }
+
+        function vehicleMatchesFilter(v) {
+            if (state.vehCatFilter !== 'all' && v.cat !== state.vehCatFilter) return false;
+            const q = state.vehiclesSearch.trim().toLowerCase();
+            if (q && !v.line.toLowerCase().includes(q) && !(v.dest || '').toLowerCase().includes(q)) return false;
+            return true;
+        }
+
+        function syncVehiclesOnMap(incomingList) {
+            const seen = new Set();
+            const now = performance.now();
+            const animDur = state.trackingMode === 'schedule' ? 1800 : 4200;
+
+            for (let i = 0; i < incomingList.length; i++) {
+                const inc = incomingList[i];
+                seen.add(inc.id);
+                const existing = state.vehicles.get(inc.id);
+                const visible = vehicleMatchesFilter(inc);
+
+                if (existing) {
+                    const prevLat = existing.lat;
+                    const prevLon = existing.lon;
+                    const hdgChanged = existing.heading !== inc.heading;
+
+                    existing.lat = inc.lat;
+                    existing.lon = inc.lon;
+                    existing.heading = inc.heading;
+                    existing.dest = inc.dest;
+                    existing.routeIdx = inc.routeIdx;
+                    existing.anim = {
+                        fromLat: prevLat, fromLon: prevLon,
+                        toLat: inc.lat, toLon: inc.lon,
+                        start: now, dur: animDur
+                    };
+
+                    if (hdgChanged) {
+                        existing.marker.setIcon(createVehicleIcon(existing, state.followingVehicleId === existing.id));
+                    }
+                    if (visible && !state.vehiclesLayer.hasLayer(existing.marker)) existing.marker.addTo(state.vehiclesLayer);
+                    else if (!visible && state.vehiclesLayer.hasLayer(existing.marker)) state.vehiclesLayer.removeLayer(existing.marker);
+                } else {
+                    const marker = L.marker([inc.lat, inc.lon], {
+                        icon: createVehicleIcon(inc, false),
+                        zIndexOffset: 500
+                    });
+                    marker.on('click', () => followVehicle(inc.id));
+                    if (visible) marker.addTo(state.vehiclesLayer);
+                    state.vehicles.set(inc.id, { ...inc, marker, anim: null });
+                }
+            }
+
+            for (const [id, v] of state.vehicles.entries()) {
+                if (!seen.has(id)) {
+                    state.vehiclesLayer.removeLayer(v.marker);
+                    state.vehicles.delete(id);
+                }
+            }
+
+            updateVehicleCounters();
+            if (state.activeTab === 'vehicles') renderVehiclesList();
+            if (state.selectedStopIdx !== null) renderApproachingVehicles();
+        }
+
+        function vehicleAnimLoop(now) {
+            for (const v of state.vehicles.values()) {
+                if (!v.anim) continue;
+                const t = Math.min(1, (now - v.anim.start) / v.anim.dur);
+                const lat = v.anim.fromLat + (v.anim.toLat - v.anim.fromLat) * t;
+                const lon = v.anim.fromLon + (v.anim.toLon - v.anim.fromLon) * t;
+                v.marker.setLatLng([lat, lon]);
+                if (state.followingVehicleId === v.id) {
+                    state.map.setView([lat, lon], state.map.getZoom(), { animate: false });
+                }
+                if (t >= 1) v.anim = null;
+            }
+            state.animFrameId = requestAnimationFrame(vehicleAnimLoop);
+        }
+
+        function followVehicle(id) {
+            const v = state.vehicles.get(id);
+            if (!v) return;
+            state.followingVehicleId = id;
+            refreshVehicleSelectedStyles();
+            state.map.setView([v.lat, v.lon], Math.max(state.map.getZoom(), 15), { animate: true });
+            if (v.routeIdx !== null) {
+                selectRoute(v.routeIdx, 0);
+            }
+            showToast(`${CAT_META[v.cat]?.label || 'Транспорт'} №${v.line} ${v.dest ? '→ ' + v.dest : ''}`, 'info');
+            closeMobileSidebar();
+        }
+
+        function refreshVehicleSelectedStyles() {
+            for (const v of state.vehicles.values()) {
+                v.marker.setIcon(createVehicleIcon(v, state.followingVehicleId === v.id));
+            }
+        }
+
+        function applyVehicleFilters() {
+            for (const v of state.vehicles.values()) {
+                const vis = vehicleMatchesFilter(v);
+                if (vis && !state.vehiclesLayer.hasLayer(v.marker)) v.marker.addTo(state.vehiclesLayer);
+                else if (!vis && state.vehiclesLayer.hasLayer(v.marker)) state.vehiclesLayer.removeLayer(v.marker);
+            }
+            renderVehiclesList();
+        }
+
+        function updateVehicleCounters() {
+            const cnt = { all: 0, bus: 0, tram: 0, trolley: 0, night: 0 };
+            for (const v of state.vehicles.values()) {
+                cnt.all++;
+                if (cnt[v.cat] !== undefined) cnt[v.cat]++;
+            }
+            Object.keys(cnt).forEach(k => {
+                const el = document.getElementById(`vcnt-${k}`);
+                if (el) el.textContent = cnt[k];
+            });
+        }
+
+        // ---------------------------------------------------------------------
+        // 11. РЕНДЕР СПИСКОВ САЙДБАРА И СТАТУСОВ
+        // ---------------------------------------------------------------------
+        function updateTopStatus() {
+            const dot = document.getElementById('statusDot');
+            const txt = document.getElementById('topStatusText');
+            const cnt = state.vehicles.size;
+
+            if (state.trackingMode === 'schedule') {
+                dot.className = 'w-2.5 h-2.5 rounded-full bg-orange-500 relative shrink-0 live-pulse';
+                txt.textContent = `GTFS • ${cnt} т/с • ${state.lastGpsUpdateStr}`;
+            } else if (state.gpsStatus === 'online') {
+                dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500 relative shrink-0 live-pulse';
+                txt.textContent = `Live GPS • ${cnt} т/с • ${state.activeGpsChannelName}`;
+            } else if (state.gpsStatus === 'searching') {
+                dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-500 relative shrink-0 live-pulse';
+                txt.textContent = 'Поиск канала Live GPS...';
+            } else {
+                dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-500 relative shrink-0';
+                txt.textContent = 'GPS недоступен (CORS)';
+            }
+        }
+
+        function renderRoutesList() {
+            const el = document.getElementById('routesList');
+            if (!state.gtfsLoaded) return;
+
+            const q = state.routesSearch.trim().toLowerCase();
+            const filtered = state.routes
+                .map((r, idx) => ({ r, idx }))
+                .filter(({ r }) => {
+                    if (state.routeCatFilter !== 'all' && r.cat !== state.routeCatFilter) return false;
+                    if (q && !r.shortName.toLowerCase().includes(q) && !r.longName.toLowerCase().includes(q)) return false;
+                    return r.dirs.length > 0;
+                })
+                .sort((a, b) => sortRoutesNatural(a.r, b.r));
+
+            if (filtered.length === 0) {
+                el.innerHTML = '<div class="text-xs text-slate-400 text-center py-8">Маршруты не найдены</div>';
+                return;
+            }
+
+            el.innerHTML = filtered.slice(0, 180).map(({ r, idx }) => `
+                <button onclick="window.__selectRoute(${idx})"
+                    class="w-full text-left p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50 border border-slate-200/70 flex items-center gap-2.5 transition">
+                    <span class="min-w-[34px] text-center px-2 py-1 rounded-lg text-xs font-extrabold text-white shrink-0 shadow-sm" style="background:${r.color}">${esc(r.shortName)}</span>
+                    <div class="min-w-0 flex-1">
+                        <div class="text-xs font-semibold text-slate-900 truncate">${esc(r.longName || (r.dirs[0]?.name) || `Маршрут ${r.shortName}`)}</div>
+                        <div class="text-[10px] text-slate-500">${CAT_META[r.cat]?.label || 'Транспорт'} • ${r.dirs.length} напр.</div>
+                    </div>
+                </button>
+            `).join('');
+        }
+
+        function renderStopsList() {
+            const el = document.getElementById('stopsList');
+            if (!state.gtfsLoaded) return;
+
+            const q = state.stopsSearch.trim().toLowerCase();
+            const res = [];
+            for (let i = 0; i < state.stops.length; i++) {
+                const s = state.stops[i];
+                if (q) {
+                    if (!s.name.toLowerCase().includes(q) && !s.code.toLowerCase().includes(q) && !s.id.toLowerCase().includes(q)) continue;
+                } else if (!s.routes.length) {
+                    continue;
+                }
+                res.push({ s, idx: i });
+                if (res.length >= 120) break;
+            }
+
+            if (res.length === 0) {
+                el.innerHTML = '<div class="text-xs text-slate-400 text-center py-8">Остановки не найдены</div>';
+                return;
+            }
+
+            el.innerHTML = res.map(({ s, idx }) => {
+                const badges = s.routes.slice(0, 6).map(rIdx => {
+                    const r = state.routes[rIdx];
+                    return r ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold text-white" style="background:${r.color}">${esc(r.shortName)}</span>` : '';
+                }).join('');
+                const extra = s.routes.length > 6 ? `<span class="text-[10px] text-slate-400 font-semibold">+${s.routes.length - 6}</span>` : '';
+
+                return `
+                    <button onclick="window.__openStop(${idx})"
+                        class="w-full text-left p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50 border border-slate-200/70 space-y-1.5 transition">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-xs font-bold text-slate-900 truncate">${esc(s.name)}</span>
+                            ${s.code ? `<span class="text-[10px] font-mono text-slate-500 shrink-0">${esc(s.code)}</span>` : ''}
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1">${badges}${extra}</div>
+                    </button>
+                `;
+            }).join('');
+        }
+
+        function renderVehiclesList() {
+            const el = document.getElementById('vehiclesList');
+            const arr = Array.from(state.vehicles.values()).filter(vehicleMatchesFilter);
+            arr.sort((a, b) => sortRoutesNatural({ cat: a.cat, shortName: a.line }, { cat: b.cat, shortName: b.line }));
+
+            if (arr.length === 0) {
+                el.innerHTML = `<div class="text-xs text-slate-500 text-center py-10 px-4">
+                    ${state.trackingMode === 'gps' && state.gpsStatus === 'offline'
+                        ? 'Live GPS недоступен из-за CORS. Нажмите «По расписанию GTFS» сверху или откройте «Диагностика GPS».'
+                        : 'Нет транспорта по текущему фильтру.'}
+                </div>`;
+                return;
+            }
+
+            el.innerHTML = arr.slice(0, 150).map(v => `
+                <button onclick="window.__followVehicle('${esc(v.id)}')"
+                    class="w-full text-left p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50 border border-slate-200/70 flex items-center justify-between gap-2 transition">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <span class="min-w-[32px] text-center px-2 py-0.5 rounded-lg text-xs font-bold text-white shrink-0" style="background:${v.color}">${esc(v.line)}</span>
+                        <div class="min-w-0">
+                            <div class="text-xs font-semibold text-slate-900 truncate">${esc(v.dest || CAT_META[v.cat]?.label || 'На линии')}</div>
+                            <div class="text-[10px] text-slate-500">${v.isSim ? 'По расписанию GTFS' : `Борт ${esc(v.id)} • Live GPS`}</div>
+                        </div>
+                    </div>
+                    <span class="text-slate-400 text-xs">→</span>
+                </button>
+            `).join('');
+        }
+
+        function renderFeedInfoCard() {
+            const el = document.getElementById('feedInfoCard');
+            const m = state.gtfsMeta;
+            if (!m) {
+                el.innerHTML = '<div class="text-slate-500">База GTFS не загружена.</div>';
+                return;
+            }
+            const fi = m.feedInfo || {};
+            el.innerHTML = `
+                <div class="flex items-center justify-between">
+                    <span class="font-bold text-slate-900">Файл: ${esc(m.fileName)}</span>
+                    <span class="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[10px]">Кэш IndexedDB</span>
+                </div>
+                <div class="text-slate-600">Остановок: <b>${m.stopsCount}</b> • Маршрутов: <b>${m.routesCount}</b> • Линий: <b>${m.shapesCount}</b> • Рейсов: <b>${m.tripsCount}</b></div>
+                ${fi.feed_publisher_name ? `<div class="text-slate-600">Издатель: <b>${esc(fi.feed_publisher_name)}</b></div>` : ''}
+                ${fi.feed_version ? `<div class="text-slate-600">Версия фида: <span class="font-mono">${esc(fi.feed_version)}</span></div>` : ''}
+                ${(fi.feed_start_date || fi.feed_end_date) ? `<div class="text-slate-600">Период действия: <span class="font-mono">${esc(fi.feed_start_date || '?')} — ${esc(fi.feed_end_date || '?')}</span></div>` : ''}
+                ${m.agencies && m.agencies.length ? `<div class="text-slate-500">Перевозчики: ${esc(m.agencies.join(', '))}</div>` : ''}
+                ${m.todayFallback ? `<div class="text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-1">Даты календаря в архиве не совпадают с текущей датой — для вкладки «Сегодня» автоматически применено расписание текущего дня недели.</div>` : ''}
+                <div class="text-[11px] text-slate-400 pt-1">Индексировано: ${esc(m.loadedAt)}</div>
+            `;
+        }
+
+        function renderGpsDiagTable() {
+            const tbody = document.getElementById('gpsDiagTableBody');
+            if (!tbody) return;
+            const channels = getGpsChannels();
+            tbody.innerHTML = channels.map(ch => {
+                const st = state.gpsChannelStats.get(ch.id) || { status: 'idle', detail: 'Не проверялся', count: 0, latencyMs: null };
+                const active = state.activeGpsChannelId === ch.id && st.status === 'ok';
+                const badge = st.status === 'ok' ? 'bg-emerald-100 text-emerald-800'
+                    : st.status === 'testing' ? 'bg-blue-100 text-blue-800'
+                    : st.status === 'error' ? 'bg-red-100 text-red-800' : 'bg-slate-100 text-slate-600';
+                return `
+                    <tr class="${active ? 'bg-emerald-50/70' : ''}">
+                        <td class="py-2 px-3 font-semibold text-slate-800">
+                            ${esc(ch.name)} ${active ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] uppercase">Активен</span>' : ''}
+                        </td>
+                        <td class="py-2 px-3"><span class="px-2 py-0.5 rounded-lg text-[11px] font-semibold ${badge}">${esc(st.detail)}</span></td>
+                        <td class="py-2 px-3 text-right font-mono font-semibold text-slate-700">${st.count > 0 ? st.count : '—'}</td>
+                        <td class="py-2 px-3 text-right font-mono text-slate-500">${st.latencyMs != null ? `${st.latencyMs} мс` : '—'}</td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        // ---------------------------------------------------------------------
+        // 12. МОДАЛЬНЫЕ ОКНА И ОБРАБОТЧИКИ СОБЫТИЙ
+        // ---------------------------------------------------------------------
+        function openWelcomeModal() { document.getElementById('welcomeModal').classList.remove('hidden'); }
+        function closeWelcomeModal() { document.getElementById('welcomeModal').classList.add('hidden'); }
+        function openSourcesModal() { renderFeedInfoCard(); document.getElementById('sourcesModal').classList.remove('hidden'); }
+        function closeSourcesModal() { document.getElementById('sourcesModal').classList.add('hidden'); }
+        function openGpsDiagModal() {
+            document.getElementById('customProxyInput').value = state.customProxy;
+            renderGpsDiagTable();
+            document.getElementById('gpsDiagModal').classList.remove('hidden');
+        }
+        function closeGpsDiagModal() { document.getElementById('gpsDiagModal').classList.add('hidden'); }
+
+        function openMobileSidebar() {
+            document.getElementById('sidebar').classList.remove('-translate-x-full');
+            document.getElementById('mobileBackdrop').classList.remove('hidden');
+        }
+        function closeMobileSidebar() {
+            document.getElementById('sidebar').classList.add('-translate-x-full');
+            document.getElementById('mobileBackdrop').classList.add('hidden');
+        }
+
+        // Глобальные коллбеки для инлайн-кнопок в списках
+        window.__selectRoute = idx => { selectRoute(idx, 0); closeMobileSidebar(); };
+        window.__selectRouteDir = dirIdx => { if (state.selectedRouteIdx !== null) selectRoute(state.selectedRouteIdx, dirIdx); };
+        window.__openStop = idx => openStopDrawer(idx);
+        window.__followVehicle = id => followVehicle(id);
+        window.__filterStopByRoute = rIdx => {
+            state.stopRouteFilterIdx = state.stopRouteFilterIdx === rIdx ? null : rIdx;
+            renderStopRouteBadges();
+            renderStopContent();
+            if (state.stopRouteFilterIdx !== null) {
+                state.selectedRouteIdx = rIdx;
+                state.selectedDirIdx = 0;
+                drawSelectedRouteOnMap();
+            } else {
+                state.routeOverlayLayer.clearLayers();
+            }
+        };
+
+        async function handleZipFile(file) {
+            if (!file || !file.name.toLowerCase().endsWith('.zip')) {
+                showToast('Выберите файл с расширением .zip (например, tallinn (1).zip)', 'warning');
+                return;
+            }
+            const buf = await file.arrayBuffer();
+            await parseGtfsArchive(buf, file.name);
+        }
+
+        function bindEvents() {
+            const fileInput = document.getElementById('gtfsFileInput');
+            const triggerFilePick = () => fileInput.click();
+
+            fileInput.addEventListener('change', async e => {
+                const file = e.target.files[0];
+                if (file) await handleZipFile(file);
+                fileInput.value = '';
+            });
+
+            document.getElementById('uploadZipBtn').addEventListener('click', triggerFilePick);
+            document.getElementById('welcomeSelectZipBtn').addEventListener('click', triggerFilePick);
+            document.getElementById('welcomeDropZone').addEventListener('click', e => {
+                if (e.target.id !== 'welcomeSelectZipBtn') triggerFilePick();
+            });
+            document.getElementById('sourcesLoadZipBtn').addEventListener('click', () => { closeSourcesModal(); triggerFilePick(); });
+
+            // Кнопки загрузки с Remix
+            document.getElementById('welcomeFetchRemixBtn').addEventListener('click', fetchRemixGtfs);
+            document.getElementById('sourcesFetchRemixBtn').addEventListener('click', fetchRemixGtfs);
+
+            // Очистка кэша IndexedDB
+            document.getElementById('sourcesClearCacheBtn').addEventListener('click', async () => {
+                await clearGtfsIDB();
+                state.gtfsLoaded = false;
+                state.gtfsMeta = null;
+                state.stops = [];
+                state.routes = [];
+                state.stopsLayer.clearLayers();
+                state.stopLabelsLayer.clearLayers();
+                state.routeOverlayLayer.clearLayers();
+                document.getElementById('sidebarSubtitle').textContent = 'Кэш очищен';
+                closeSourcesModal();
+                showToast('Кэш IndexedDB очищен', 'info');
+                openWelcomeModal();
+            });
+
+            // Модальные окна
+            document.getElementById('closeWelcomeBtn').addEventListener('click', closeWelcomeModal);
+            document.getElementById('welcomeDismissBtn').addEventListener('click', closeWelcomeModal);
+            document.getElementById('openSourcesBtn').addEventListener('click', openSourcesModal);
+            document.getElementById('closeSourcesModalBtn').addEventListener('click', closeSourcesModal);
+            document.getElementById('sourcesModal').addEventListener('click', e => { if (e.target.id === 'sourcesModal') closeSourcesModal(); });
+
+            document.getElementById('openGpsDiagBtn').addEventListener('click', openGpsDiagModal);
+            document.getElementById('statusPillBtn').addEventListener('click', openGpsDiagModal);
+            document.getElementById('bannerOpenDiagBtn').addEventListener('click', openGpsDiagModal);
+            document.getElementById('closeGpsDiagBtn').addEventListener('click', closeGpsDiagModal);
+            document.getElementById('gpsDiagModal').addEventListener('click', e => { if (e.target.id === 'gpsDiagModal') closeGpsDiagModal(); });
+
+            // Переключение Live GPS <-> По расписанию GTFS
+            document.getElementById('toggleTrackingModeBtn').addEventListener('click', () => {
+                setTrackingMode(state.trackingMode === 'gps' ? 'schedule' : 'gps');
+            });
+            document.getElementById('bannerEnableScheduleBtn').addEventListener('click', () => setTrackingMode('schedule'));
+
+            const downloadProxyScript = () => {
+                const code = document.getElementById('pythonProxyCode').textContent;
+                const blob = new Blob([code], { type: 'text/x-python;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'cors_proxy.py';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                showToast('Файл cors_proxy.py скачан. Запустите: python cors_proxy.py', 'success');
+            };
+            document.getElementById('bannerDownloadProxyBtn').addEventListener('click', downloadProxyScript);
+            document.getElementById('downloadPythonBtn').addEventListener('click', downloadProxyScript);
+
+            // Диагностика GPS: вкладки, проверка, свой прокси, копирование Python
+            document.querySelectorAll('.diag-tab-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const t = btn.dataset.diagtab;
+                    document.querySelectorAll('.diag-tab-btn').forEach(b => {
+                        const a = b.dataset.diagtab === t;
+                        b.className = a
+                            ? 'diag-tab-btn px-3.5 py-1.5 text-xs font-semibold liquid-btn-active'
+                            : 'diag-tab-btn px-3.5 py-1.5 rounded-full text-xs font-semibold text-slate-700 hover:bg-white/60 transition';
+                    });
+                    document.getElementById('diagTabChannels').classList.toggle('hidden', t !== 'channels');
+                    document.getElementById('diagTabPython').classList.toggle('hidden', t !== 'python');
+                    // Кнопка «Перепроверить все каналы» видна только на вкладке «Каналы и прокси»
+                    document.getElementById('retestGpsBtn').classList.toggle('hidden', t !== 'channels');
+                });
+            });
+
+            document.getElementById('retestGpsBtn').addEventListener('click', async () => {
+                state.gpsChannelStats.clear();
+                const channels = getGpsChannels();
+                let ok = false;
+                await Promise.allSettled(channels.map(ch => fetchOneGpsChannel(ch).then(res => {
+                    if (!ok) { ok = true; onGpsSuccess(res); }
+                })));
+                showToast(ok ? `GPS подключён через ${state.activeGpsChannelName}` : 'Публичные каналы GPS недоступны', ok ? 'success' : 'warning');
+            });
+
+            document.getElementById('saveProxyBtn').addEventListener('click', () => {
+                const val = document.getElementById('customProxyInput').value.trim();
+                state.customProxy = val;
+                if (val) localStorage.setItem(CUSTOM_PROXY_KEY, val);
+                else localStorage.removeItem(CUSTOM_PROXY_KEY);
+                state.activeGpsChannelId = null;
+                showToast(val ? 'Свой прокси сохранён — проверка...' : 'Прокси очищен', 'info');
+                document.getElementById('retestGpsBtn').click();
+            });
+
+            document.getElementById('copyPythonBtn').addEventListener('click', () => {
+                const ta = document.createElement('textarea');
+                ta.value = document.getElementById('pythonProxyCode').textContent;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                try {
+                    document.execCommand('copy');
+                    showToast('Скрипт cors_proxy.py скопирован', 'success');
+                } catch {
+                    showToast('Выделите код и скопируйте вручную', 'warning');
+                }
+                document.body.removeChild(ta);
+            });
+
+            document.getElementById('fillLocalProxyBtn').addEventListener('click', () => {
+                const localUrl = 'http://127.0.0.1:8080/?url=';
+                document.getElementById('customProxyInput').value = localUrl;
+                state.customProxy = localUrl;
+                localStorage.setItem(CUSTOM_PROXY_KEY, localUrl);
+                state.activeGpsChannelId = null;
+                document.querySelector('[data-diagtab="channels"]').click();
+                document.getElementById('retestGpsBtn').click();
+            });
+
+            // Мобильная панель
+            document.getElementById('mobileMenuBtn').addEventListener('click', openMobileSidebar);
+            document.getElementById('closeSidebarBtn').addEventListener('click', closeMobileSidebar);
+            document.getElementById('mobileBackdrop').addEventListener('click', closeMobileSidebar);
+
+            // Вкладки сайдбара
+            document.querySelectorAll('.sidebar-tab-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    state.activeTab = btn.dataset.tab;
+                    document.getElementById('routeDetailPanel').classList.add('hidden');
+                    document.querySelectorAll('.sidebar-tab-btn').forEach(b => {
+                        const a = b.dataset.tab === state.activeTab;
+                        b.className = a
+                            ? 'sidebar-tab-btn py-2 px-2 text-xs font-semibold liquid-btn-active'
+                            : 'sidebar-tab-btn py-2 px-2 rounded-full text-xs font-semibold text-slate-700 hover:bg-white/50 transition';
+                    });
+                    document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
+                    document.getElementById(`tab-${state.activeTab}`).classList.remove('hidden');
+
+                    if (state.activeTab === 'routes') renderRoutesList();
+                    else if (state.activeTab === 'stops') renderStopsList();
+                    else if (state.activeTab === 'vehicles') renderVehiclesList();
+                });
+            });
+
+            document.getElementById('closeRouteDetailBtn').addEventListener('click', clearRouteSelection);
+
+            // Фильтры маршрутов
+            document.querySelectorAll('.cat-filter-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    state.routeCatFilter = btn.dataset.cat;
+                    document.querySelectorAll('.cat-filter-btn').forEach(b => {
+                        b.classList.toggle('ring-2', b.dataset.cat === state.routeCatFilter);
+                        b.classList.toggle('ring-blue-500', b.dataset.cat === state.routeCatFilter);
+                    });
+                    renderRoutesList();
+                });
+            });
+
+            // Фильтры транспорта
+            document.querySelectorAll('.vcat-filter-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    state.vehCatFilter = btn.dataset.vcat;
+                    document.querySelectorAll('.vcat-filter-btn').forEach(b => {
+                        b.classList.toggle('ring-2', b.dataset.vcat === state.vehCatFilter);
+                        b.classList.toggle('ring-blue-500', b.dataset.vcat === state.vehCatFilter);
+                    });
+                    applyVehicleFilters();
+                });
+            });
+
+            // Поиск
+            document.getElementById('routesSearchInput').addEventListener('input', e => { state.routesSearch = e.target.value; renderRoutesList(); });
+            document.getElementById('stopsSearchInput').addEventListener('input', e => { state.stopsSearch = e.target.value; renderStopsList(); });
+            document.getElementById('vehiclesSearchInput').addEventListener('input', e => { state.vehiclesSearch = e.target.value; applyVehicleFilters(); });
+
+            // Карточка остановки
+            document.getElementById('closeStopDrawerBtn').addEventListener('click', () => {
+                state.selectedStopIdx = null;
+                document.getElementById('stopDrawer').classList.add('hidden');
+                setBottomDockVisible(true);
+            });
+            document.getElementById('clearStopRouteFilterBtn').addEventListener('click', () => {
+                state.stopRouteFilterIdx = null;
+                state.routeOverlayLayer.clearLayers();
+                renderStopRouteBadges();
+                renderStopContent();
+            });
+
+            document.querySelectorAll('.stop-tab-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    state.selectedStopTab = btn.dataset.stoptab;
+                    document.querySelectorAll('.stop-tab-btn').forEach(b => {
+                        const a = b.dataset.stoptab === state.selectedStopTab;
+                        b.className = a
+                            ? 'stop-tab-btn px-3 py-1.5 text-xs font-semibold liquid-btn-active'
+                            : 'stop-tab-btn px-3 py-1.5 rounded-full text-xs font-semibold text-slate-700 hover:bg-white/60 transition';
+                    });
+                    document.getElementById('stopTabUpcoming').classList.toggle('hidden', state.selectedStopTab !== 'upcoming');
+                    document.getElementById('stopTabFullDay').classList.toggle('hidden', state.selectedStopTab !== 'fullday');
+                    if (state.selectedStopTab === 'fullday') {
+                        const nextRow = document.getElementById('nextScheduleRow');
+                        if (nextRow) nextRow.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                    }
+                });
+            });
+
+            // Переключатель дня недели (Сегодня / Будни / Сб / Вс)
+            document.querySelectorAll('.day-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    state.selectedDayProfile = btn.dataset.day;
+                    document.querySelectorAll('.day-btn').forEach(b => {
+                        const a = b.dataset.day === state.selectedDayProfile;
+                        b.className = a
+                            ? 'day-btn px-2.5 py-1 rounded-full text-[11px] font-semibold bg-blue-600 text-white shadow-sm transition'
+                            : 'day-btn px-2.5 py-1 rounded-full text-[11px] font-semibold bg-white/70 text-slate-700 border border-white/70 hover:bg-white transition';
+                    });
+                    renderStopContent();
+                    if (state.trackingMode === 'schedule') updateScheduleVehicles();
+                });
+            });
+
+            // Слои и кнопки нижнего дока карты
+            document.querySelectorAll('.layer-btn').forEach(btn => {
+                btn.addEventListener('click', () => setMapLayer(btn.dataset.layer));
+            });
+
+            document.getElementById('zoomInBtn').addEventListener('click', () => state.map && state.map.zoomIn());
+            document.getElementById('zoomOutBtn').addEventListener('click', () => state.map && state.map.zoomOut());
+
+            document.getElementById('centerBtn').addEventListener('click', () => {
+                state.followingVehicleId = null;
+                refreshVehicleSelectedStyles();
+                state.map.setView(TALLINN_CENTER, DEFAULT_ZOOM, { animate: true });
+            });
+
+            document.getElementById('locateBtn').addEventListener('click', () => {
+                if (!navigator.geolocation) {
+                    showToast('Геолокация не поддерживается браузером', 'error');
+                    return;
+                }
+                navigator.geolocation.getCurrentPosition(
+                    pos => {
+                        const { latitude, longitude } = pos.coords;
+                        if (state.userMarker) state.map.removeLayer(state.userMarker);
+                        state.userMarker = L.circleMarker([latitude, longitude], {
+                            radius: 8, color: '#ffffff', weight: 3, fillColor: '#0066cc', fillOpacity: 1
+                        }).addTo(state.map);
+                        state.map.setView([latitude, longitude], 15, { animate: true });
+                    },
+                    () => showToast('Не удалось получить координаты', 'warning'),
+                    { enableHighAccuracy: true, timeout: 10000 }
+                );
+            });
+
+            document.getElementById('toggleStopsMapBtn').addEventListener('click', e => {
+                state.showStops = !state.showStops;
+                e.currentTarget.className = state.showStops
+                    ? 'w-9 h-9 liquid-btn-active flex items-center justify-center'
+                    : 'w-9 h-9 liquid-pill flex items-center justify-center text-slate-500';
+                renderStopsOnMap();
+            });
+
+            // Глобальный Drag & Drop для .zip
+            const dropOverlay = document.getElementById('dropOverlay');
+            let dragCount = 0;
+            window.addEventListener('dragenter', e => { e.preventDefault(); dragCount++; dropOverlay.classList.remove('hidden'); });
+            window.addEventListener('dragleave', e => { e.preventDefault(); dragCount--; if (dragCount <= 0) { dragCount = 0; dropOverlay.classList.add('hidden'); } });
+            window.addEventListener('dragover', e => e.preventDefault());
+            window.addEventListener('drop', async e => {
+                e.preventDefault();
+                dragCount = 0;
+                dropOverlay.classList.add('hidden');
+                const file = e.dataTransfer.files[0];
+                if (file) await handleZipFile(file);
+            });
+        }
+
+        // ---------------------------------------------------------------------
+        // 13. ЗАПУСК ПРИЛОЖЕНИЯ
+        // ---------------------------------------------------------------------
+        async function bootstrap() {
+            initMap();
+            bindEvents();
+            state.animFrameId = requestAnimationFrame(vehicleAnimLoop);
+
+            // Регистрация Service Worker для PWA и офлайн-кэша
+            if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.register('./sw.js').catch(() => {});
+            }
+
+            // Проверка кэша IndexedDB (TallinnGTFS_DB)
+            const cached = await loadGtfsFromIDB();
+            if (cached && cached.stops && cached.stops.length > 0) {
+                applyGtfsPayload(cached);
+                showToast(`База загружена из кэша (${cached.stops.length} ост.)`, 'success');
+            } else {
+                let loadedFromRepo = false;
+                const zipCandidates = ['./tallinn.zip', './tallinn%20(1).zip'];
+                for (const url of zipCandidates) {
+                    try {
+                        const res = await fetch(url, { cache: 'no-store' });
+                        if (!res.ok) continue;
+                        const buf = await res.arrayBuffer();
+                        const head = new Uint8Array(buf, 0, 4);
+                        if (head[0] === 0x50 && head[1] === 0x4B) {
+                            await parseGtfsArchive(buf, decodeURIComponent(url.replace('./', '')));
+                            loadedFromRepo = true;
+                            break;
+                        }
+                    } catch {}
+                }
+                if (!loadedFromRepo) {
+                    openWelcomeModal();
+                }
+            }
+
+            // Старт многоканального Live GPS (каждые 5 секунд)
+            if (!state.vehiclesLayer.hasLayer && state.map) {
+                state.vehiclesLayer.addTo(state.map);
+            }
+            pollLiveGps(true).then(() => {
+                if (state.gpsStatus === 'offline' && state.gtfsLoaded && state.vehicles.size === 0 && state.trackingMode === 'gps') {
+                    setTrackingMode('schedule');
+                    showToast('Live GPS недоступен — включён режим по расписанию GTFS', 'warning');
+                }
+            });
+            state.gpsTimer = setInterval(() => {
+                if (state.trackingMode === 'gps') pollLiveGps(false);
+            }, GPS_POLL_MS);
+
+            // Обновление обратного отсчёта в карточке остановки раз в 30 секунд
+            setInterval(() => {
+                if (state.selectedStopIdx !== null) renderStopContent();
+            }, 30000);
+        }
+
+        window.addEventListener('DOMContentLoaded', bootstrap);
+    })();
+    </script>
+</body>
+</html>
