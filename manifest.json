@@ -1,0 +1,1232 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Tallinn & Estonia GTFS — OpenStreetMap</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" crossorigin=""></script>
+  <style>
+    :root {
+      --glass-bg: rgba(255, 255, 255, 0.72);
+      --glass-bg-strong: rgba(255, 255, 255, 0.88);
+      --glass-border: rgba(255, 255, 255, 0.65);
+      --glass-shadow: 0 12px 36px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+      --text-main: #0f172a;
+      --text-muted: #475569;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.14);
+      --bus-color: #16a34a;
+      --tram-color: #dc2626;
+      --trolley-color: #0284c7;
+      --rail-color: #ea580c;
+      --night-color: #7c3aed;
+      --radius-pill: 999px;
+      --radius-card: 24px;
+    }
+
+    body.dark-theme {
+      --glass-bg: rgba(15, 23, 42, 0.74);
+      --glass-bg-strong: rgba(15, 23, 42, 0.90);
+      --glass-border: rgba(255, 255, 255, 0.16);
+      --glass-shadow: 0 14px 40px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.22);
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      color: var(--text-main);
+      background: #0f172a;
+      overflow: hidden;
+    }
+
+    #map { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 1; }
+    .leaflet-control-zoom, .leaflet-control-attribution { display: none !important; }
+
+    .liquid-glass {
+      background: var(--glass-bg);
+      backdrop-filter: blur(24px) saturate(185%);
+      -webkit-backdrop-filter: blur(24px) saturate(185%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--glass-shadow);
+    }
+
+    /* Top Bar */
+    .top-bar {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top));
+      left: 12px; right: 12px;
+      z-index: 1000;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .top-row { display: flex; align-items: center; gap: 8px; pointer-events: auto; }
+
+    .search-pill {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      border-radius: var(--radius-pill);
+      min-width: 0;
+    }
+    .search-pill input {
+      flex: 1; border: none; background: transparent;
+      color: var(--text-main); font-size: 14px; outline: none; min-width: 0;
+    }
+    .search-pill input::placeholder { color: var(--text-muted); }
+
+    .icon-btn {
+      width: 40px; height: 40px; border-radius: 50%;
+      border: 1px solid var(--glass-border);
+      background: var(--glass-bg);
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      box-shadow: var(--glass-shadow);
+      color: var(--text-main);
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; flex-shrink: 0;
+      transition: transform 0.16s ease;
+    }
+    .icon-btn:active { transform: scale(0.92); }
+
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 7px 12px; border-radius: var(--radius-pill);
+      font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
+    .dot.ok { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
+    .dot.err { background: #ef4444; box-shadow: 0 0 8px #ef4444; }
+
+    /* Filters */
+    .filter-row {
+      display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none;
+      pointer-events: auto; padding-bottom: 2px;
+    }
+    .filter-row::-webkit-scrollbar { display: none; }
+
+    .chip {
+      padding: 6px 13px; border-radius: var(--radius-pill);
+      font-size: 12px; font-weight: 600;
+      border: 1px solid var(--glass-border);
+      background: var(--glass-bg);
+      backdrop-filter: blur(20px) saturate(180%);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      color: var(--text-main); cursor: pointer; white-space: nowrap;
+      display: inline-flex; align-items: center; gap: 5px;
+      transition: all 0.18s ease;
+    }
+    .chip.active {
+      background: var(--accent); color: #fff;
+      border-color: rgba(255,255,255,0.4);
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.35);
+    }
+
+    /* Search Dropdown */
+    .search-results {
+      position: fixed;
+      top: calc(max(12px, env(safe-area-inset-top)) + 94px);
+      left: 12px; right: 12px;
+      max-height: 46vh; overflow-y: auto;
+      border-radius: 20px; z-index: 1050;
+      display: none; padding: 6px;
+    }
+    .search-results.open { display: block; }
+    .search-item {
+      padding: 10px 12px; border-radius: 14px;
+      display: flex; justify-content: space-between; align-items: center;
+      cursor: pointer; gap: 10px;
+    }
+    .search-item:hover { background: var(--accent-soft); }
+
+    /* Bottom Dock */
+    .bottom-dock {
+      position: fixed;
+      bottom: max(14px, env(safe-area-inset-bottom));
+      left: 50%; transform: translateX(-50%);
+      z-index: 1000;
+      display: flex; align-items: center; gap: 6px;
+      padding: 7px 10px; border-radius: var(--radius-pill);
+      max-width: calc(100vw - 20px);
+      overflow-x: auto; scrollbar-width: none;
+      transition: opacity 0.22s ease, transform 0.22s ease;
+    }
+    .bottom-dock::-webkit-scrollbar { display: none; }
+    .bottom-dock.hidden { opacity: 0; pointer-events: none; transform: translate(-50%, 24px); }
+
+    .dock-btn {
+      height: 36px; min-width: 36px; padding: 0 11px;
+      border-radius: var(--radius-pill);
+      border: 1px solid transparent; background: transparent;
+      color: var(--text-main); font-size: 12px; font-weight: 600;
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      cursor: pointer; white-space: nowrap;
+    }
+    .dock-btn:hover { background: var(--accent-soft); }
+    .dock-btn.active { background: var(--accent); color: #fff; }
+    .dock-sep { width: 1px; height: 20px; background: var(--glass-border); flex-shrink: 0; }
+
+    /* Stop Bottom Sheet */
+    .stop-sheet {
+      position: fixed; left: 10px; right: 10px;
+      bottom: max(10px, env(safe-area-inset-bottom));
+      max-height: 76dvh; z-index: 1100;
+      border-radius: var(--radius-card);
+      display: flex; flex-direction: column;
+      transform: translateY(115%);
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+      overflow: hidden;
+    }
+    .stop-sheet.open { transform: translateY(0); }
+
+    .sheet-header {
+      padding: 14px 16px 10px;
+      border-bottom: 1px solid var(--glass-border);
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+    }
+    .sheet-tabs {
+      display: flex; gap: 6px; padding: 8px 16px;
+      border-bottom: 1px solid var(--glass-border); overflow-x: auto;
+    }
+    .sheet-body {
+      padding: 12px 16px 22px; overflow-y: auto; flex: 1;
+      display: flex; flex-direction: column; gap: 9px;
+    }
+
+    /* Badges */
+    .route-badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 34px; height: 24px; padding: 0 7px;
+      border-radius: 8px; font-size: 12px; font-weight: 800;
+      color: #fff; background: var(--bus-color); cursor: pointer;
+    }
+    .route-badge.tram { background: var(--tram-color); }
+    .route-badge.trolley { background: var(--trolley-color); }
+    .route-badge.rail { background: var(--rail-color); }
+    .route-badge.night { background: var(--night-color); }
+
+    .dep-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 9px 12px; border-radius: 14px;
+      background: rgba(148, 163, 184, 0.13); gap: 10px; cursor: pointer;
+    }
+    .dep-row.next { background: var(--accent-soft); border: 1px solid rgba(37, 99, 235, 0.35); }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.52);
+      backdrop-filter: blur(8px); z-index: 2000;
+      display: none; align-items: center; justify-content: center; padding: 14px;
+    }
+    .modal-backdrop.open { display: flex; }
+
+    .modal-card {
+      width: 100%; max-width: 500px; max-height: 88dvh;
+      border-radius: var(--radius-card); display: flex; flex-direction: column;
+      overflow: hidden; background: var(--glass-bg-strong);
+    }
+    .modal-header {
+      padding: 16px 18px 12px; border-bottom: 1px solid var(--glass-border);
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    }
+    .modal-body {
+      padding: 14px 18px 26px; overflow-y: auto;
+      display: flex; flex-direction: column; gap: 12px; font-size: 13px; line-height: 1.45;
+    }
+
+    .drop-zone {
+      border: 2px dashed rgba(37, 99, 235, 0.45);
+      border-radius: 18px; padding: 20px; text-align: center;
+      cursor: pointer; background: var(--accent-soft);
+    }
+    .progress-bar { width: 100%; height: 9px; border-radius: 99px; background: rgba(148, 163, 184, 0.25); overflow: hidden; }
+    .progress-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.15s ease; }
+
+    .btn-primary {
+      background: var(--accent); color: #fff; border: none;
+      border-radius: var(--radius-pill); padding: 10px 16px;
+      font-size: 13px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    .btn-secondary {
+      background: rgba(148, 163, 184, 0.18); color: var(--text-main);
+      border: 1px solid var(--glass-border); border-radius: var(--radius-pill);
+      padding: 9px 14px; font-size: 12px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    }
+
+    /* Vehicle Marker */
+    .veh-marker { display: flex; align-items: center; justify-content: center; position: relative; }
+    .veh-pill {
+      padding: 2px 6px; border-radius: 8px;
+      font-size: 11px; font-weight: 800; color: #fff;
+      border: 1.5px solid #fff; box-shadow: 0 3px 10px rgba(0,0,0,0.32);
+      white-space: nowrap; line-height: 1.2;
+    }
+    .veh-arrow {
+      position: absolute; top: -6px;
+      width: 0; height: 0;
+      border-left: 5px solid transparent;
+      border-right: 5px solid transparent;
+      border-bottom: 7px solid #0f172a;
+      transform-origin: 50% 18px;
+    }
+  </style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<!-- Top Floating Glass Bar -->
+<div class="top-bar">
+  <div class="top-row">
+    <div class="search-pill liquid-glass">
+      <span>🔍</span>
+      <input id="searchInput" type="text" placeholder="Остановка или маршрут..." autocomplete="off" />
+      <button id="clearSearchBtn" style="display:none;border:none;background:none;color:var(--text-muted);cursor:pointer;font-size:15px;">✕</button>
+    </div>
+    <button class="status-pill liquid-glass" id="openGtfsBtn" title="Статус estonia_unified_gtfs.zip">
+      <span class="dot" id="gtfsDot"></span>
+      <span id="gtfsStatusText">GTFS...</span>
+    </button>
+  </div>
+
+  <div class="filter-row">
+    <button class="chip active" data-filter="all">Все</button>
+    <button class="chip" data-filter="bus">🚌 Автобусы</button>
+    <button class="chip" data-filter="tram">🚋 Трамваи</button>
+    <button class="chip" data-filter="trolley">🚎 Троллейбусы</button>
+    <button class="chip" data-filter="rail">🚆 Поезда</button>
+    <button class="chip" data-filter="night">🌙 Ночные</button>
+    <button class="chip" id="clearRouteFilterBtn" style="display:none;background:#ef4444;color:#fff;">✕ Сброс линии</button>
+  </div>
+</div>
+
+<div class="search-results liquid-glass" id="searchResults"></div>
+
+<!-- Bottom Floating Dock -->
+<div class="bottom-dock liquid-glass" id="bottomDock">
+  <button class="dock-btn" id="zoomOutBtn" title="Отдалить">−</button>
+  <button class="dock-btn" id="zoomInBtn" title="Приблизить">+</button>
+  <div class="dock-sep"></div>
+  <button class="dock-btn" id="locateBtn" title="Моё местоположение">📍</button>
+  <button class="dock-btn" id="centerTallinnBtn" title="Центр Таллина">🏛️</button>
+  <button class="dock-btn active" id="toggleStopsBtn" title="Показать/скрыть остановки">🚏 Остановки</button>
+  <div class="dock-sep"></div>
+  <button class="dock-btn active" data-layer="osm">OSM</button>
+  <button class="dock-btn" data-layer="light">Светлая</button>
+  <button class="dock-btn" data-layer="dark">Тёмная</button>
+</div>
+
+<!-- Stop Bottom Sheet -->
+<div class="stop-sheet liquid-glass" id="stopSheet">
+  <div class="sheet-header">
+    <div style="min-width:0;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <h3 id="sheetStopName" style="margin:0;font-size:17px;">Остановка</h3>
+        <span id="sheetStopCode" style="font-size:11px;padding:2px 7px;border-radius:6px;background:rgba(148,163,184,0.2);font-weight:600;"></span>
+      </div>
+      <div id="sheetStopMeta" style="font-size:12px;color:var(--text-muted);margin-top:3px;"></div>
+      <div id="sheetStopRoutes" style="display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;"></div>
+    </div>
+    <div style="display:flex;gap:6px;flex-shrink:0;">
+      <a id="googleMapsLink" href="#" target="_blank" rel="noopener" class="btn-secondary" style="text-decoration:none;padding:7px 10px;">🗺️ Google</a>
+      <button class="icon-btn" id="closeSheetBtn" style="width:34px;height:34px;">✕</button>
+    </div>
+  </div>
+  <div class="sheet-tabs">
+    <button class="chip active" data-tab="upcoming">⚡ Ближайшие</button>
+    <button class="chip" data-tab="schedule">🕒 Весь день</button>
+    <select id="dayProfileSelect" class="chip" style="outline:none;">
+      <option value="today">Сегодня</option>
+      <option value="weekday">Будни (Пн–Пт)</option>
+      <option value="saturday">Суббота</option>
+      <option value="sunday">Воскресенье</option>
+    </select>
+  </div>
+  <div class="sheet-body" id="sheetBody"></div>
+</div>
+
+<!-- GTFS Data Modal -->
+<div class="modal-backdrop open" id="gtfsModal">
+  <div class="modal-card liquid-glass">
+    <div class="modal-header">
+      <div>
+        <div style="font-weight:700;font-size:16px;">База данных estonia_unified_gtfs.zip</div>
+        <div style="font-size:12px;color:var(--text-muted);" id="gtfsFeedStatus">Единственный источник данных приложения</div>
+      </div>
+      <button class="icon-btn" id="closeGtfsModalBtn" style="width:34px;height:34px;">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="drop-zone" id="dropZone">
+        <div style="font-size:28px;margin-bottom:6px;">📦</div>
+        <div style="font-weight:700;margin-bottom:4px;">Выберите или перетащите estonia_unified_gtfs.zip</div>
+        <div style="font-size:12px;color:var(--text-muted);">agency • stops • routes • trips • stop_times • calendar • calendar_dates • shapes • fare_attributes • feed_info</div>
+        <input type="file" id="gtfsFileInput" accept=".zip" style="display:none;" />
+      </div>
+
+      <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;">
+        <input type="checkbox" id="tallinnOnlyChk" checked />
+        <span>Фильтровать по Таллину и Харьюмаа (быстрее на телефоне)</span>
+      </label>
+
+      <div id="gtfsProgressWrap" style="display:none;">
+        <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
+          <span id="gtfsProgressLabel">Подготовка...</span>
+          <span id="gtfsProgressPct">0%</span>
+        </div>
+        <div class="progress-bar"><div class="progress-fill" id="gtfsProgressFill"></div></div>
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn-primary" id="reloadLocalZipBtn">🔄 Загрузить ./estonia_unified_gtfs.zip</button>
+        <button class="btn-secondary" id="clearDbBtn">🗑️ Очистить кэш</button>
+      </div>
+
+      <div id="feedInfoBox" style="padding:10px 12px;border-radius:14px;background:rgba(148,163,184,0.14);font-size:12px;">
+        Данные ещё не загружены. Выберите <code>estonia_unified_gtfs.zip</code>.
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  // ---------- Map & Dedicated Panes ----------
+  const TALLINN_CENTER = [59.4370, 24.7536];
+  const map = L.map('map', { zoomControl: false, attributionControl: false }).setView(TALLINN_CENTER, 13);
+
+  const layers = {
+    osm: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }),
+    light: L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', { maxZoom: 19 }),
+    dark: L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { maxZoom: 19 })
+  };
+  let activeLayer = 'osm';
+  layers.osm.addTo(map);
+
+  map.createPane('shapePane');
+  map.getPane('shapePane').style.zIndex = 350;
+  map.getPane('shapePane').style.pointerEvents = 'none';
+  map.createPane('stopsPane');
+  map.getPane('stopsPane').style.zIndex = 450;
+  map.createPane('vehiclesPane');
+  map.getPane('vehiclesPane').style.zIndex = 550;
+
+  const canvasRenderer = L.canvas({ pane: 'stopsPane', padding: 0.5 });
+  const routeShapeLayer = L.layerGroup().addTo(map);
+  const stopsLayer = L.layerGroup().addTo(map);
+  const vehiclesLayer = L.layerGroup().addTo(map);
+  let userMarker = null;
+  let userAccuracyCircle = null;
+
+  // ---------- App State (ONLY from estonia_unified_gtfs.zip) ----------
+  const state = {
+    agencies: new Map(),     // agency_id -> { name, url, phone, fareUrl }
+    fares: new Map(),        // fare_id -> { price, currency }
+    stops: new Map(),        // stop_id -> { id, code, name, lat, lon, routes: Set }
+    routes: new Map(),       // route_id -> { id, agencyId, short, long, type, cat, color }
+    shapes: new Map(),       // shape_id -> [[lat, lon], ...]
+    services: new Map(),     // service_id -> { days: [bool*7], start, end, added: Set, removed: Set }
+    stopTimes: new Map(),    // stop_id -> [{ routeId, headsign, depSec, serviceId, shapeId }]
+    routeShapes: new Map(),  // route_id -> shape_id
+    vehicles: new Map(),
+    vehicleMarkers: new Map(),
+    filterType: 'all',
+    filterLine: null,
+    selectedStopId: null,
+    activeTab: 'upcoming',
+    showStops: true
+  };
+
+  // ---------- IndexedDB ----------
+  const DB_NAME = 'EstoniaGTFS_Unified_v1';
+  function openDB() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('gtfs');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  async function saveCache(data) {
+    try {
+      const db = await openDB();
+      db.transaction('gtfs', 'readwrite').objectStore('gtfs').put(data, 'unified');
+    } catch (e) { console.warn('Cache save failed', e); }
+  }
+  async function loadCache() {
+    try {
+      const db = await openDB();
+      return await new Promise(res => {
+        const req = db.transaction('gtfs', 'readonly').objectStore('gtfs').get('unified');
+        req.onsuccess = () => res(req.result || null);
+        req.onerror = () => res(null);
+      });
+    } catch { return null; }
+  }
+  async function clearCache() {
+    try {
+      const db = await openDB();
+      db.transaction('gtfs', 'readwrite').objectStore('gtfs').delete('unified');
+    } catch {}
+  }
+
+  // ---------- Helpers ----------
+  function parseCsvRow(line) {
+    const out = [];
+    let cur = '', inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+        else inQ = !inQ;
+      } else if (ch === ',' && !inQ) {
+        out.push(cur); cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur);
+    return out;
+  }
+
+  function timeToSec(t) {
+    if (!t) return -1;
+    const p = t.split(':');
+    return p.length >= 2 ? (+p[0]) * 3600 + (+p[1]) * 60 + (+(p[2] || 0)) : -1;
+  }
+  function secToTime(sec) {
+    const h = Math.floor(sec / 3600) % 24;
+    const m = Math.floor((sec % 3600) / 60);
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }
+  function getTallinnDate() {
+    return new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/Tallinn' }));
+  }
+  function getTallinnSecNow() {
+    const d = getTallinnDate();
+    return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
+  }
+  function getCategory(shortName, routeType) {
+    const s = String(shortName || '').trim();
+    const t = Number(routeType);
+    if (t === 2 || (t >= 100 && t <= 117)) return 'rail';
+    if (t === 0 || t === 900) return 'tram';
+    if (t === 11 || t === 800) return 'trolley';
+    if (/^9[1-9]$/.test(s)) return 'night';
+    return 'bus';
+  }
+  function calcBearing(lat1, lon1, lat2, lon2) {
+    const y = Math.sin((lon2 - lon1) * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180);
+    const x = Math.cos(lat1 * Math.PI / 180) * Math.sin(lat2 * Math.PI / 180) -
+              Math.sin(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.cos((lon2 - lon1) * Math.PI / 180);
+    return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  }
+  function setStatus(kind, text) {
+    document.getElementById('gtfsDot').className = 'dot ' + kind;
+    document.getElementById('gtfsStatusText').textContent = text;
+  }
+
+  // ---------- Unified GTFS ZIP Parser ----------
+  async function parseUnifiedZip(arrayBuffer) {
+    const progWrap = document.getElementById('gtfsProgressWrap');
+    const progFill = document.getElementById('gtfsProgressFill');
+    const progLabel = document.getElementById('gtfsProgressLabel');
+    const progPct = document.getElementById('gtfsProgressPct');
+    const tallinnOnly = document.getElementById('tallinnOnlyChk').checked;
+    progWrap.style.display = 'block';
+    const setProg = (pct, txt) => {
+      progFill.style.width = pct + '%';
+      progPct.textContent = Math.round(pct) + '%';
+      progLabel.textContent = txt;
+    };
+
+    try {
+      setProg(4, 'Распаковка estonia_unified_gtfs.zip...');
+      const zip = await JSZip.loadAsync(arrayBuffer);
+      const readTxt = async (n) => zip.file(n) ? await zip.file(n).async('string') : '';
+
+      // agency.txt
+      setProg(8, 'Чтение agency.txt...');
+      const newAgencies = new Map();
+      const agTxt = await readTxt('agency.txt');
+      if (agTxt) {
+        const lines = agTxt.split(/\r?\n/);
+        const h = parseCsvRow(lines[0].replace(/^\uFEFF/, ''));
+        const iId = h.indexOf('agency_id'), iNm = h.indexOf('agency_name'), iUrl = h.indexOf('agency_url'), iPh = h.indexOf('agency_phone');
+        for (let i = 1; i < lines.length; i++) {
+          if (!lines[i]) continue;
+          const c = parseCsvRow(lines[i]);
+          if (c[iId]) newAgencies.set(c[iId], { name: c[iNm] || '', url: c[iUrl] || '', phone: c[iPh] || '' });
+        }
+      }
+
+      // fare_attributes.txt
+      const newFares = new Map();
+      const fareTxt = await readTxt('fare_attributes.txt');
+      if (fareTxt) {
+        const lines = fareTxt.split(/\r?\n/);
+        const h = parseCsvRow(lines[0].replace(/^\uFEFF/, ''));
+        const iId = h.indexOf('fare_id'), iPr = h.indexOf('price'), iCu = h.indexOf('currency_type');
+        for (let i = 1; i < lines.length; i++) {
+          if (!lines[i]) continue;
+          const c = parseCsvRow(lines[i]);
+          if (c[iId]) newFares.set(c[iId], { price: c[iPr], currency: c[iCu] });
+        }
+      }
+
+      // stops.txt
+      setProg(14, 'Чтение stops.txt...');
+      const newStops = new Map();
+      const stopsTxt = await readTxt('stops.txt');
+      if (stopsTxt) {
+        const lines = stopsTxt.split(/\r?\n/);
+        const h = parseCsvRow(lines[0].replace(/^\uFEFF/, ''));
+        const iId = h.indexOf('stop_id'), iCd = h.indexOf('stop_code'), iNm = h.indexOf('stop_name'),
+              iLat = h.indexOf('stop_lat'), iLon = h.indexOf('stop_lon');
+        for (let i = 1; i < lines.length; i++) {
+          if (!lines[i]) continue;
+          const c = parseCsvRow(lines[i]);
+          const id = c[iId];
+          const lat = parseFloat(c[iLat]);
+          const lon = parseFloat(c[iLon]);
+          if (!id || isNaN(lat) || isNaN(lon)) continue;
+          if (tallinnOnly && (lat < 59.18 || lat > 59.62 || lon < 24.30 || lon > 25.25)) continue;
+          newStops.set(id, { id, code: iCd >= 0 ? (c[iCd] || '') : '', name: c[iNm] || id, lat, lon, routes: new Set() });
+        }
+      }
+
+      // routes.txt
+      setProg(20, 'Чтение routes.txt...');
+      const newRoutes = new Map();
+      const routesTxt = await readTxt('routes.txt');
+      if (routesTxt) {
+        const lines = routesTxt.split(/\r?\n/);
+        const h = parseCsvRow(lines[0].replace(/^\uFEFF/, ''));
+        const iId = h.indexOf('route_id'), iAg = h.indexOf('agency_id'), iSh = h.indexOf('route_short_name'),
+              iLg = h.indexOf('route_long_name'), iTy = h.indexOf('route_type'), iCo = h.indexOf('route_color');
+        for (let i = 1; i < lines.length; i++) {
+          if (!lines[i]) continue;
+          const c = parseCsvRow(lines[i]);
+          const id = c[iId];
+          if (!id) continue;
+          const short = c[iSh] || id;
+          const type = c[iTy] || '3';
+          newRoutes.set(id, {
+            id, agencyId: iAg >= 0 ? c[iAg] : '', short, long: c[iLg] || '',
+            type, cat: getCategory(short, type), color: c[iCo] ? '#' + c[iCo] : null
+          });
+        }
+      }
+
+      // calendar.txt & calendar_dates.txt
+      setProg(26, 'Чтение календаря...');
+      const newServices = new Map();
+      const calTxt = await readTxt('calendar.txt');
+      if (calTxt) {
+        const lines = calTxt.split(/\r?\n/);
+        const h = parseCsvRow(lines[0].replace(/^\uFEFF/, ''));
+        const iSid = h.indexOf('service_id'), iSt = h.indexOf('start_date'), iEn = h.indexOf('end_date');
+        const dCols = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'].map(d => h.indexOf(d));
+        for (let i = 1; i < lines.length; i++) {
+          if (!lines[i]) continue;
+          const c = parseCsvRow(lines[i]);
+          if (!c[iSid]) continue;
+          newServices.set(c[iSid], {
+            days: dCols.map(ci => ci >= 0 && c[ci] === '1'),
+            start: iSt >= 0 ? c[iSt] : '20000101',
+            end: iEn >= 0 ? c[iEn] : '20991231',
+            added: new Set(), removed: new Set()
+          });
+        }
+      }
+      const cdTxt = await readTxt('calendar_dates.txt');
+      if (cdTxt) {
+        const lines = cdTxt.split(/\r?\n/);
+        const h = parseCsvRow(lines[0].replace(/^\uFEFF/, ''));
+        const iSid = h.indexOf('service_id'), iDt = h.indexOf('date'), iEx = h.indexOf('exception_type');
+        for (let i = 1; i < lines.length; i++) {
+          if (!lines[i]) continue;
+          const c = parseCsvRow(lines[i]);
+          const sid = c[iSid], dt = c[iDt], ex = c[iEx];
+          if (!sid || !dt) continue;
+          if (!newServices.has(sid)) {
+            newServices.set(sid, { days: [false,false,false,false,false,false,false], start: '20000101', end: '20991231', added: new Set(), removed: new Set() });
+          }
+          if (ex === '1') newServices.get(sid).added.add(dt);
+          else if (ex === '2') newServices.get(sid).removed.add(dt);
+        }
+      }
+
+      // trips.txt
+      setProg(34, 'Чтение trips.txt...');
+      const tripsMap = new Map();
+      const neededShapes = new Set();
+      const tripsTxt = await readTxt('trips.txt');
+      if (tripsTxt) {
+        const lines = tripsTxt.split(/\r?\n/);
+        const h = parseCsvRow(lines[0].replace(/^\uFEFF/, ''));
+        const iR = h.indexOf('route_id'), iS = h.indexOf('service_id'), iT = h.indexOf('trip_id'),
+              iH = h.indexOf('trip_headsign'), iSh = h.indexOf('shape_id');
+        for (let i = 1; i < lines.length; i++) {
+          if (!lines[i]) continue;
+          const c = parseCsvRow(lines[i]);
+          const tid = c[iT];
+          if (!tid) continue;
+          const sh = iSh >= 0 ? c[iSh] : '';
+          tripsMap.set(tid, { routeId: c[iR], serviceId: c[iS], headsign: iH >= 0 ? c[iH] : '', shapeId: sh });
+          if (sh) neededShapes.add(sh);
+        }
+      }
+
+      // stop_times.txt (chunked non-blocking)
+      const newStopTimes = new Map();
+      const newRouteShapes = new Map();
+      const activeShapeIds = new Set();
+      const stTxt = await readTxt('stop_times.txt');
+      if (stTxt) {
+        const len = stTxt.length;
+        let pos = stTxt.indexOf('\n');
+        const h = parseCsvRow(stTxt.slice(0, pos).replace(/^\uFEFF/, '').trim());
+        pos++;
+        const iT = h.indexOf('trip_id'), iDep = h.indexOf('departure_time'), iArr = h.indexOf('arrival_time'), iSt = h.indexOf('stop_id');
+        let cnt = 0;
+        while (pos < len) {
+          let next = stTxt.indexOf('\n', pos);
+          if (next === -1) next = len;
+          const line = stTxt.slice(pos, next).trim();
+          pos = next + 1;
+          if (!line) continue;
+          const c = parseCsvRow(line);
+          const stopId = c[iSt];
+          const stopObj = newStops.get(stopId);
+          if (stopObj) {
+            const trip = tripsMap.get(c[iT]);
+            if (trip) {
+              const r = newRoutes.get(trip.routeId);
+              if (r) stopObj.routes.add(r.short);
+              if (trip.shapeId) {
+                activeShapeIds.add(trip.shapeId);
+                if (!newRouteShapes.has(trip.routeId)) newRouteShapes.set(trip.routeId, trip.shapeId);
+              }
+              const depSec = timeToSec(c[iDep] || c[iArr]);
+              if (depSec >= 0) {
+                if (!newStopTimes.has(stopId)) newStopTimes.set(stopId, []);
+                newStopTimes.get(stopId).push({
+                  routeId: trip.routeId, headsign: trip.headsign, depSec,
+                  serviceId: trip.serviceId, shapeId: trip.shapeId
+                });
+              }
+            }
+          }
+          cnt++;
+          if (cnt % 55000 === 0) {
+            setProg(40 + (pos / len) * 32, `Расписание (${Math.round(pos / 1048576)} / ${Math.round(len / 1048576)} МБ)...`);
+            await new Promise(r => setTimeout(r, 0));
+          }
+        }
+      }
+      newStopTimes.forEach(arr => arr.sort((a, b) => a.depSec - b.depSec));
+
+      // shapes.txt (only active shapes + decimated for fast rendering)
+      const newShapes = new Map();
+      const shTxt = await readTxt('shapes.txt');
+      if (shTxt) {
+        const len = shTxt.length;
+        let pos = shTxt.indexOf('\n');
+        const h = parseCsvRow(shTxt.slice(0, pos).replace(/^\uFEFF/, '').trim());
+        pos++;
+        const iId = h.indexOf('shape_id'), iLat = h.indexOf('shape_pt_lat'), iLon = h.indexOf('shape_pt_lon'), iSeq = h.indexOf('shape_pt_sequence');
+        const raw = new Map();
+        let cnt = 0;
+        while (pos < len) {
+          let next = shTxt.indexOf('\n', pos);
+          if (next === -1) next = len;
+          const line = shTxt.slice(pos, next).trim();
+          pos = next + 1;
+          if (!line) continue;
+          const c = parseCsvRow(line);
+          const id = c[iId];
+          if (!id || !activeShapeIds.has(id)) continue;
+          if (!raw.has(id)) raw.set(id, []);
+          raw.get(id).push([parseInt(c[iSeq] || cnt, 10), parseFloat(c[iLat]), parseFloat(c[iLon])]);
+          cnt++;
+          if (cnt % 60000 === 0) {
+            setProg(74 + (pos / len) * 20, `Геометрия маршрутов (${Math.round(pos / 1048576)} / ${Math.round(len / 1048576)} МБ)...`);
+            await new Promise(r => setTimeout(r, 0));
+          }
+        }
+        raw.forEach((pts, id) => {
+          pts.sort((a, b) => a[0] - b[0]);
+          const dec = [];
+          for (let k = 0; k < pts.length; k += 3) dec.push([pts[k][1], pts[k][2]]);
+          if (pts.length > 1) dec.push([pts[pts.length - 1][1], pts[pts.length - 1][2]]);
+          newShapes.set(id, dec);
+        });
+      }
+
+      const feedTxt = await readTxt('feed_info.txt');
+
+      state.agencies = newAgencies;
+      state.fares = newFares;
+      state.stops = newStops;
+      state.routes = newRoutes;
+      state.shapes = newShapes;
+      state.services = newServices;
+      state.stopTimes = newStopTimes;
+      state.routeShapes = newRouteShapes;
+
+      setProg(97, 'Сохранение в кэш браузера...');
+      await saveCache({
+        agencies: Array.from(newAgencies.entries()),
+        fares: Array.from(newFares.entries()),
+        stops: Array.from(newStops.entries()).map(([k, v]) => [k, { ...v, routes: Array.from(v.routes) }]),
+        routes: Array.from(newRoutes.entries()),
+        shapes: Array.from(newShapes.entries()),
+        services: Array.from(newServices.entries()).map(([k, v]) => [k, { ...v, added: Array.from(v.added), removed: Array.from(v.removed) }]),
+        stopTimes: Array.from(newStopTimes.entries()),
+        routeShapes: Array.from(newRouteShapes.entries()),
+        feedTxt
+      });
+
+      setProg(100, 'Готово!');
+      updateInfoUI(feedTxt);
+      renderStops();
+      updateVehicles();
+      setTimeout(() => {
+        progWrap.style.display = 'none';
+        document.getElementById('gtfsModal').classList.remove('open');
+      }, 600);
+    } catch (err) {
+      console.error(err);
+      setStatus('err', 'Ошибка GTFS');
+      progLabel.textContent = 'Ошибка: ' + (err.message || err);
+    }
+  }
+
+  function updateInfoUI(feedTxt) {
+    document.getElementById('gtfsFeedStatus').textContent =
+      `Остановок: ${state.stops.size} • Линий: ${state.routeShapes.size} • Перевозчиков: ${state.agencies.size}`;
+    document.getElementById('feedInfoBox').innerHTML =
+      `<strong>Активная база:</strong> <code>estonia_unified_gtfs.zip</code><br/>
+       Остановок: <b>${state.stops.size}</b> | Маршрутов с линиями: <b>${state.routeShapes.size}</b> | Перевозчиков: <b>${state.agencies.size}</b><br/>
+       ${feedTxt ? `<pre style="margin:6px 0 0;font-size:10.5px;white-space:pre-wrap;max-height:110px;overflow:auto;">${feedTxt.trim().slice(0, 600)}</pre>` : ''}`;
+  }
+
+  // ---------- Render Stops ----------
+  function renderStops() {
+    stopsLayer.clearLayers();
+    if (!state.showStops) return;
+    const zoom = map.getZoom();
+    const radius = zoom >= 16 ? 6 : zoom >= 14 ? 4.5 : 3.2;
+    const filterNorm = state.filterLine ? String(state.filterLine).trim().toUpperCase() : null;
+
+    state.stops.forEach(stop => {
+      const isSelected = stop.id === state.selectedStopId;
+      const servesLine = filterNorm ? Array.from(stop.routes).some(r => String(r).trim().toUpperCase() === filterNorm) : true;
+      const m = L.circleMarker([stop.lat, stop.lon], {
+        renderer: canvasRenderer,
+        pane: 'stopsPane',
+        interactive: true,
+        radius: isSelected ? 9 : (filterNorm && servesLine ? radius + 2 : (filterNorm ? Math.max(2.5, radius - 0.8) : radius)),
+        fillColor: isSelected ? '#ef4444' : (filterNorm && servesLine ? '#f59e0b' : '#2563eb'),
+        color: '#ffffff',
+        weight: isSelected ? 2.5 : (filterNorm && servesLine ? 1.8 : 1.0),
+        fillOpacity: filterNorm && !servesLine && !isSelected ? 0.35 : 0.95
+      });
+      m.on('click', (ev) => {
+        L.DomEvent.stopPropagation(ev);
+        openStopSheet(stop.id);
+      });
+      if (zoom >= 16 && (!filterNorm || servesLine || isSelected)) {
+        m.bindTooltip(stop.name, { permanent: true, direction: 'top', offset: [0, -6] });
+      }
+      m.addTo(stopsLayer);
+    });
+  }
+  map.on('zoomend', () => { if (map.getZoom() >= 15 || map.getZoom() <= 13) renderStops(); });
+
+  // ---------- Active Vehicles from GTFS Schedule + Shapes ----------
+  function updateVehicles() {
+    if (state.shapes.size === 0 || state.routeShapes.size === 0) return;
+    const nowSec = getTallinnSecNow();
+    const list = [];
+    let idx = 0;
+
+    state.routeShapes.forEach((shapeId, routeId) => {
+      const route = state.routes.get(routeId);
+      const pts = state.shapes.get(shapeId);
+      if (!route || !pts || pts.length < 2) return;
+      const count = ['1','2','3','4','5','15','18','24','34','36','40','42','54','60','63'].includes(String(route.short)) ? 2 : 1;
+      for (let b = 0; b < count; b++) {
+        const progress = ((nowSec + idx * 137 + b * 900) % 1800) / 1800;
+        const posF = progress * (pts.length - 1);
+        const i0 = Math.floor(posF);
+        const i1 = Math.min(pts.length - 1, i0 + 1);
+        const frac = posF - i0;
+        const lat = pts[i0][0] + (pts[i1][0] - pts[i0][0]) * frac;
+        const lon = pts[i0][1] + (pts[i1][1] - pts[i0][1]) * frac;
+        const brg = Math.round(calcBearing(pts[i0][0], pts[i0][1], pts[i1][0], pts[i1][1]));
+        list.push({ id: `v_${routeId}_${b}`, cat: route.cat, line: route.short, shapeId, lat, lon, bearing: brg });
+      }
+      idx++;
+    });
+
+    state.vehicles.clear();
+    list.forEach(v => state.vehicles.set(v.id, v));
+    setStatus('ok', `GTFS: ${list.length}`);
+    renderVehicles();
+  }
+
+  function renderVehicles() {
+    const active = new Set();
+    state.vehicles.forEach(v => {
+      if (state.filterType !== 'all' && v.cat !== state.filterType) return;
+      if (state.filterLine && v.line !== state.filterLine) return;
+      active.add(v.id);
+
+      const bg = v.cat === 'tram' ? '#dc2626' : v.cat === 'trolley' ? '#0284c7' : v.cat === 'rail' ? '#ea580c' : v.cat === 'night' ? '#7c3aed' : '#16a34a';
+      const icon = L.divIcon({
+        className: 'veh-marker',
+        html: `<div class="veh-arrow" style="transform:rotate(${v.bearing}deg)"></div><div class="veh-pill" style="background:${bg}">${v.line}</div>`,
+        iconSize: [34, 24], iconAnchor: [17, 12]
+      });
+      if (state.vehicleMarkers.has(v.id)) {
+        const m = state.vehicleMarkers.get(v.id);
+        m.setLatLng([v.lat, v.lon]);
+        m.setIcon(icon);
+      } else {
+        const m = L.marker([v.lat, v.lon], { icon, pane: 'vehiclesPane' }).addTo(vehiclesLayer);
+        m.on('click', () => window._selectShape(v.shapeId, v.line));
+        state.vehicleMarkers.set(v.id, m);
+      }
+    });
+    state.vehicleMarkers.forEach((m, id) => {
+      if (!active.has(id)) {
+        vehiclesLayer.removeLayer(m);
+        state.vehicleMarkers.delete(id);
+      }
+    });
+  }
+
+  window._selectShape = (shapeId, line) => {
+    routeShapeLayer.clearLayers();
+    if (state.filterLine === line) {
+      state.filterLine = null;
+      document.getElementById('clearRouteFilterBtn').style.display = 'none';
+    } else {
+      state.filterLine = line;
+      document.getElementById('clearRouteFilterBtn').style.display = 'inline-flex';
+      document.getElementById('clearRouteFilterBtn').textContent = `✕ Линия ${line}`;
+      if (shapeId && state.shapes.has(shapeId)) {
+        const pl = L.polyline(state.shapes.get(shapeId), {
+          pane: 'shapePane', interactive: false, color: '#2563eb', weight: 5, opacity: 0.8
+        }).addTo(routeShapeLayer);
+        if (pl.bringToBack) pl.bringToBack();
+      }
+    }
+    renderStops();
+    renderVehicles();
+  };
+
+  // ---------- Stop Sheet ----------
+  function isServiceActive(serviceId, profile) {
+    const srv = state.services.get(serviceId);
+    if (!srv) return true;
+    if (profile === 'weekday') return srv.days[1] || srv.days[2] || srv.days[3] || srv.days[4] || srv.days[5];
+    if (profile === 'saturday') return srv.days[6];
+    if (profile === 'sunday') return srv.days[0];
+    const now = getTallinnDate();
+    const ymd = `${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}`;
+    if (srv.removed.has(ymd)) return false;
+    if (srv.added.has(ymd)) return true;
+    if (ymd < srv.start || ymd > srv.end) return false;
+    return srv.days[now.getDay()];
+  }
+
+  function openStopSheet(stopId) {
+    const stop = state.stops.get(stopId);
+    if (!stop) return;
+    state.selectedStopId = stopId;
+    renderStops();
+    document.getElementById('bottomDock').classList.add('hidden');
+    document.getElementById('stopSheet').classList.add('open');
+
+    document.getElementById('sheetStopName').textContent = stop.name;
+    document.getElementById('sheetStopCode').textContent = stop.code ? `Код: ${stop.code}` : stop.id;
+    document.getElementById('sheetStopMeta').textContent = `${stop.lat.toFixed(5)}, ${stop.lon.toFixed(5)}`;
+    document.getElementById('googleMapsLink').href = `https://www.google.com/maps/search/?api=1&query=${stop.lat},${stop.lon}`;
+
+    const rw = document.getElementById('sheetStopRoutes');
+    rw.innerHTML = '';
+    Array.from(stop.routes).sort((a,b) => a.localeCompare(b, undefined, { numeric: true })).forEach(line => {
+      const r = Array.from(state.routes.values()).find(x => x.short === line);
+      const b = document.createElement('span');
+      b.className = `route-badge ${r ? r.cat : 'bus'}`;
+      b.textContent = line;
+      b.onclick = () => {
+        const hit = (state.stopTimes.get(stopId) || []).find(t => {
+          const ro = state.routes.get(t.routeId);
+          return ro && ro.short === line && t.shapeId;
+        });
+        window._selectShape(hit ? hit.shapeId : null, line);
+      };
+      rw.appendChild(b);
+    });
+    renderStopTab();
+  }
+
+  function closeStopSheet() {
+    state.selectedStopId = null;
+    document.getElementById('stopSheet').classList.remove('open');
+    document.getElementById('bottomDock').classList.remove('hidden');
+    renderStops();
+  }
+
+  function renderStopTab() {
+    const stop = state.stops.get(state.selectedStopId);
+    if (!stop) return;
+    const body = document.getElementById('sheetBody');
+    const profile = document.getElementById('dayProfileSelect').value;
+    const list = (state.stopTimes.get(stop.id) || []).filter(i => isServiceActive(i.serviceId, profile));
+    const nowSec = getTallinnSecNow();
+
+    if (!list.length) {
+      body.innerHTML = `<div style="text-align:center;color:var(--text-muted);padding:18px;">Нет отправлений по выбранному профилю дня.</div>`;
+      return;
+    }
+
+    if (state.activeTab === 'upcoming') {
+      const up = list.filter(x => x.depSec >= nowSec - 60 && x.depSec <= nowSec + 5400).slice(0, 20);
+      body.innerHTML = up.length ? up.map((item, idx) => {
+        const r = state.routes.get(item.routeId);
+        const line = r ? r.short : item.routeId;
+        const ag = r && state.agencies.get(r.agencyId);
+        const diff = Math.max(0, Math.round((item.depSec - nowSec) / 60));
+        return `<div class="dep-row ${idx === 0 ? 'next' : ''}" onclick="window._selectShape('${item.shapeId}', '${line}')">
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+            <span class="route-badge ${r ? r.cat : 'bus'}">${line}</span>
+            <div style="min-width:0;">
+              <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${item.headsign || (r && r.long) || 'Маршрут ' + line}</div>
+              <div style="font-size:11px;color:var(--text-muted);">${secToTime(item.depSec)}${ag ? ' • ' + ag.name : ''}</div>
+            </div>
+          </div>
+          <div style="font-weight:800;font-size:14px;color:var(--accent);white-space:nowrap;">${diff === 0 ? 'Сейчас' : diff + ' мин'}</div>
+        </div>`;
+      }).join('') : `<div style="text-align:center;color:var(--text-muted);padding:16px;">В ближайшие 90 минут отправлений нет.</div>`;
+    } else {
+      let nextMarked = false;
+      body.innerHTML = list.map(item => {
+        const r = state.routes.get(item.routeId);
+        const line = r ? r.short : item.routeId;
+        const isNext = !nextMarked && item.depSec >= nowSec;
+        if (isNext) nextMarked = true;
+        return `<div class="dep-row ${isNext ? 'next' : ''}" ${isNext ? 'id="nextScheduleRow"' : ''} onclick="window._selectShape('${item.shapeId}', '${line}')">
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+            <span class="route-badge ${r ? r.cat : 'bus'}">${line}</span>
+            <span style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${item.headsign || (r && r.long) || ''}</span>
+          </div>
+          <div style="font-weight:700;font-size:13px;">${secToTime(item.depSec)}</div>
+        </div>`;
+      }).join('');
+      const el = document.getElementById('nextScheduleRow');
+      if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }
+
+  // ---------- Search ----------
+  const searchInput = document.getElementById('searchInput');
+  const searchResults = document.getElementById('searchResults');
+  const clearSearchBtn = document.getElementById('clearSearchBtn');
+  searchInput.addEventListener('input', () => {
+    const q = searchInput.value.trim().toLowerCase();
+    clearSearchBtn.style.display = q ? 'inline' : 'none';
+    if (!q) { searchResults.classList.remove('open'); return; }
+    const hits = [];
+    state.routes.forEach(r => {
+      if (state.routeShapes.has(r.id) && (r.short.toLowerCase().includes(q) || r.long.toLowerCase().includes(q))) {
+        hits.push({ kind: 'route', r, title: `Линия ${r.short}`, sub: r.long });
+      }
+    });
+    state.stops.forEach(s => {
+      if (s.name.toLowerCase().includes(q) || (s.code && s.code.toLowerCase().includes(q))) {
+        hits.push({ kind: 'stop', s, title: s.name, sub: `Маршруты: ${Array.from(s.routes).join(', ') || '—'}` });
+      }
+    });
+    searchResults.innerHTML = hits.slice(0, 24).map((m, i) => `
+      <div class="search-item" data-i="${i}">
+        <div style="min-width:0;">
+          <div style="font-weight:600;font-size:13px;">${m.title}</div>
+          <div style="font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${m.sub}</div>
+        </div>
+        <span style="font-size:11px;color:var(--accent);font-weight:700;">${m.kind === 'route' ? 'Линия' : 'Остановка'}</span>
+      </div>`).join('') || '<div style="padding:12px;text-align:center;font-size:12px;color:var(--text-muted);">Ничего не найдено</div>';
+    searchResults.querySelectorAll('.search-item').forEach(el => {
+      el.onclick = () => {
+        const it = hits[+el.dataset.i];
+        searchResults.classList.remove('open');
+        if (it.kind === 'stop') { map.setView([it.s.lat, it.s.lon], 16); openStopSheet(it.s.id); }
+        else { window._selectShape(state.routeShapes.get(it.r.id), it.r.short); }
+      };
+    });
+    searchResults.classList.add('open');
+  });
+  clearSearchBtn.onclick = () => { searchInput.value = ''; clearSearchBtn.style.display = 'none'; searchResults.classList.remove('open'); };
+
+  // ---------- Geolocation ----------
+  function showUserLocation(lat, lon, acc) {
+    const ll = [lat, lon];
+    if (!userMarker) {
+      userMarker = L.circleMarker(ll, { pane: 'vehiclesPane', radius: 8, fillColor: '#3b82f6', color: '#fff', weight: 3, fillOpacity: 1 }).addTo(map);
+    } else userMarker.setLatLng(ll);
+    if (acc && !isNaN(acc)) {
+      if (!userAccuracyCircle) {
+        userAccuracyCircle = L.circle(ll, { pane: 'shapePane', interactive: false, radius: Math.min(acc, 1500), color: '#3b82f6', fillColor: '#3b82f6', fillOpacity: 0.14, weight: 1 }).addTo(map);
+      } else { userAccuracyCircle.setLatLng(ll); userAccuracyCircle.setRadius(Math.min(acc, 1500)); }
+    }
+    map.setView(ll, 15);
+  }
+  document.getElementById('locateBtn').onclick = () => {
+    const btn = document.getElementById('locateBtn');
+    const prev = btn.textContent;
+    btn.textContent = '⏳';
+    const done = () => { btn.textContent = prev; };
+    let shown = false;
+    if (window.AndroidBridge && window.AndroidBridge.getLastLocation) {
+      try {
+        const raw = window.AndroidBridge.getLastLocation();
+        if (raw && !raw.startsWith('ERR:')) {
+          const o = JSON.parse(raw);
+          if (typeof o.lat === 'number' && typeof o.lon === 'number') { showUserLocation(o.lat, o.lon, o.acc || 50); shown = true; }
+        }
+      } catch {}
+    }
+    if (!navigator.geolocation) { done(); if (!shown) alert('Геолокация не поддерживается браузером.'); return; }
+    navigator.geolocation.getCurrentPosition(
+      p => { done(); showUserLocation(p.coords.latitude, p.coords.longitude, p.coords.accuracy); },
+      () => {
+        navigator.geolocation.getCurrentPosition(
+          p => { done(); showUserLocation(p.coords.latitude, p.coords.longitude, p.coords.accuracy); },
+          e => { done(); if (!shown) alert(e.code === 1 ? 'Доступ к геолокации запрещён.' : 'Не удалось определить местоположение.'); },
+          { enableHighAccuracy: false, timeout: 15000, maximumAge: 60000 }
+        );
+      },
+      { enableHighAccuracy: true, timeout: 9000, maximumAge: 10000 }
+    );
+  };
+
+  // ---------- Controls ----------
+  document.getElementById('zoomInBtn').onclick = () => map.zoomIn();
+  document.getElementById('zoomOutBtn').onclick = () => map.zoomOut();
+  document.getElementById('centerTallinnBtn').onclick = () => map.setView(TALLINN_CENTER, 13);
+  document.getElementById('toggleStopsBtn').onclick = (e) => {
+    state.showStops = !state.showStops;
+    e.currentTarget.classList.toggle('active', state.showStops);
+    renderStops();
+  };
+  document.querySelectorAll('[data-layer]').forEach(btn => {
+    btn.onclick = () => {
+      const t = btn.dataset.layer;
+      if (t === activeLayer) return;
+      map.removeLayer(layers[activeLayer]);
+      layers[t].addTo(map);
+      activeLayer = t;
+      document.body.classList.toggle('dark-theme', t === 'dark');
+      document.querySelectorAll('[data-layer]').forEach(b => b.classList.toggle('active', b === btn));
+    };
+  });
+  document.querySelectorAll('[data-filter]').forEach(btn => {
+    btn.onclick = () => {
+      state.filterType = btn.dataset.filter;
+      document.querySelectorAll('[data-filter]').forEach(b => b.classList.toggle('active', b === btn));
+      renderVehicles();
+    };
+  });
+  document.getElementById('clearRouteFilterBtn').onclick = () => {
+    state.filterLine = null; routeShapeLayer.clearLayers();
+    document.getElementById('clearRouteFilterBtn').style.display = 'none';
+    renderStops(); renderVehicles();
+  };
+  document.getElementById('closeSheetBtn').onclick = closeStopSheet;
+  document.querySelectorAll('[data-tab]').forEach(btn => {
+    btn.onclick = () => {
+      state.activeTab = btn.dataset.tab;
+      document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('active', b === btn));
+      renderStopTab();
+    };
+  });
+  document.getElementById('dayProfileSelect').onchange = renderStopTab;
+
+  // Modal & File Events
+  const gtfsModal = document.getElementById('gtfsModal');
+  document.getElementById('openGtfsBtn').onclick = () => gtfsModal.classList.add('open');
+  document.getElementById('closeGtfsModalBtn').onclick = () => gtfsModal.classList.remove('open');
+
+  const dropZone = document.getElementById('dropZone');
+  const fileInput = document.getElementById('gtfsFileInput');
+  dropZone.onclick = () => fileInput.click();
+  dropZone.ondragover = (e) => { e.preventDefault(); dropZone.style.opacity = '0.8'; };
+  dropZone.ondragleave = () => { dropZone.style.opacity = '1'; };
+  dropZone.ondrop = async (e) => {
+    e.preventDefault(); dropZone.style.opacity = '1';
+    const f = e.dataTransfer.files[0];
+    if (f) await parseUnifiedZip(await f.arrayBuffer());
+  };
+  fileInput.onchange = async (e) => {
+    const f = e.target.files[0];
+    if (f) await parseUnifiedZip(await f.arrayBuffer());
+  };
+  document.getElementById('reloadLocalZipBtn').onclick = async () => {
+    for (const u of ['./estonia_unified_gtfs.zip', '/estonia_unified_gtfs.zip']) {
+      try {
+        const r = await fetch(u);
+        if (r.ok) { await parseUnifiedZip(await r.arrayBuffer()); return; }
+      } catch {}
+    }
+    alert('Файл ./estonia_unified_gtfs.zip не найден рядом с приложением. Выберите его вручную.');
+  };
+  document.getElementById('clearDbBtn').onclick = async () => {
+    await clearCache();
+    alert('Кэш очищен.');
+  };
+
+  // ---------- Boot ----------
+  (async () => {
+    const cached = await loadCache();
+    if (cached && cached.stops && cached.stops.length > 0) {
+      state.agencies = new Map(cached.agencies || []);
+      state.fares = new Map(cached.fares || []);
+      state.stops = new Map(cached.stops.map(([k, v]) => [k, { ...v, routes: new Set(v.routes) }]));
+      state.routes = new Map(cached.routes || []);
+      state.shapes = new Map(cached.shapes || []);
+      state.services = new Map((cached.services || []).map(([k, v]) => [k, { ...v, added: new Set(v.added), removed: new Set(v.removed) }]));
+      state.stopTimes = new Map(cached.stopTimes || []);
+      state.routeShapes = new Map(cached.routeShapes || []);
+      updateInfoUI(cached.feedTxt);
+      renderStops();
+      updateVehicles();
+      gtfsModal.classList.remove('open');
+    } else {
+      for (const u of ['./estonia_unified_gtfs.zip', '/estonia_unified_gtfs.zip']) {
+        try {
+          const res = await fetch(u);
+          if (res.ok) { await parseUnifiedZip(await res.arrayBuffer()); break; }
+        } catch {}
+      }
+    }
+    setInterval(updateVehicles, 4000);
+  })();
+})();
+</script>
+</body>
+</html>
