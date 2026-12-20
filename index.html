@@ -1706,8 +1706,19 @@ if __name__ == '__main__':
                 const activeTrips = [];
                 for (const [tid, tm] of tripTimings.entries()) {
                     const tInfo = tripInfoMap.get(tid);
-                    if (!tInfo || !tInfo.shapeId || tm[1] <= tm[0]) continue;
-                    activeTrips.push([tm[0], tm[1], tInfo.rIdx, tInfo.dirId, tInfo.hsIdx, tInfo.shapeId, tInfo.mask]);
+                    if (!tInfo || tm[1] <= tm[0]) continue;
+                    let shapeId = tInfo.shapeId;
+                    if (!shapeId) {
+                        const rd = routeDirMeta.get(`${tInfo.rIdx}_${tInfo.dirId}`);
+                        if (rd && rd.bestStops && rd.bestStops.length >= 2) {
+                            shapeId = `__stops_${tInfo.rIdx}_${tInfo.dirId}`;
+                            if (!shapes[shapeId]) {
+                                shapes[shapeId] = rd.bestStops.map(sIdx => [stops[sIdx].lat, stops[sIdx].lon]);
+                            }
+                        }
+                    }
+                    if (!shapeId) continue;
+                    activeTrips.push([tm[0], tm[1], tInfo.rIdx, tInfo.dirId, tInfo.hsIdx, shapeId, tInfo.mask]);
                 }
 
                 // 7) shapes.txt (1.86 МБ — потоковый разбор с аккуратным прореживанием < 8м)
@@ -2567,19 +2578,19 @@ if __name__ == '__main__':
             return { lat, lon, heading };
         }
 
-        function updateScheduleVehicles() {
-            if (state.trackingMode !== 'schedule' || !state.gtfsLoaded) return;
-            const dt = getTallinnDateTime();
-            const nowMin = dt.totalMin;
-            const bit = DAY_BIT[state.selectedDayProfile] || DAY_BIT.today;
+        function collectScheduleVehicles(nowMin, bit, ignoreMask = false) {
             const list = [];
-
             for (let i = 0; i < state.activeTrips.length; i++) {
                 const tr = state.activeTrips[i]; // [startMin, endMin, rIdx, dirId, hsIdx, shapeId, mask]
-                if (!(tr[6] & bit)) continue;
-                if (nowMin < tr[0] || nowMin > tr[1]) continue;
+                if (!ignoreMask && !(tr[6] & bit)) continue;
+                const start = tr[0];
+                const end = tr[1];
+                const active = (nowMin >= start && nowMin <= end) ||
+                               (end >= 1440 && nowMin + 1440 >= start && nowMin + 1440 <= end);
+                if (!active) continue;
 
-                const frac = (nowMin - tr[0]) / Math.max(0.1, tr[1] - tr[0]);
+                const cur = nowMin >= start ? nowMin : nowMin + 1440;
+                const frac = (cur - start) / Math.max(0.1, end - start);
                 const pos = interpolateAlongShape(tr[5], frac);
                 if (!pos) continue;
 
@@ -2597,6 +2608,24 @@ if __name__ == '__main__':
                     routeIdx: tr[2],
                     isSim: true
                 });
+            }
+            return list;
+        }
+
+        function updateScheduleVehicles() {
+            if (state.trackingMode !== 'schedule' || !state.gtfsLoaded) return;
+            const dt = getTallinnDateTime();
+            const nowMin = dt.totalMin;
+            const bit = DAY_BIT[state.selectedDayProfile] || DAY_BIT.today;
+
+            let list = collectScheduleVehicles(nowMin, bit, false);
+            if (list.length === 0 && state.activeTrips.length > 0) {
+                // Фоллбэк для ночных часов/несовпадения календаря: пробуем любой день недели
+                list = collectScheduleVehicles(nowMin, 0, true);
+            }
+            if (list.length === 0 && state.activeTrips.length > 0) {
+                // Если в текущую минуту нет активных рейсов, берём срез из середины дня (08:15)
+                list = collectScheduleVehicles(8 * 60 + 15, 0, true).slice(0, 120);
             }
 
             state.lastGpsUpdateStr = dt.hhmmss;
@@ -3330,52 +3359,19 @@ if __name__ == '__main__':
             }
 
             // Старт многоканального Live GPS (каждые 5 секунд)
-            pollLiveGps(true);
+            if (!state.vehiclesLayer.hasLayer && state.map) {
+                state.vehiclesLayer.addTo(state.map);
+            }
+            pollLiveGps(true).then(() => {
+                if (state.gpsStatus === 'offline' && state.gtfsLoaded && state.vehicles.size === 0 && state.trackingMode === 'gps') {
+                    setTrackingMode('schedule');
+                    showToast('Live GPS недоступен — включён режим по расписанию GTFS', 'warning');
+                }
+            });
             state.gpsTimer = setInterval(() => {
                 if (state.trackingMode === 'gps') pollLiveGps(false);
             }, GPS_POLL_MS);
 
-
-
-            from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs, unquote
-from urllib.request import urlopen, Request
-
-
-class Proxy(BaseHTTPRequestHandler):
-    def do_OPTIONS(self):
-        self.send_response(204)
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', '*')
-        self.end_headers()
-
-    def do_GET(self):
-        qs = parse_qs(urlparse(self.path).query)
-        u = unquote(qs.get('url', [''])[0])
-        if not u.startswith(('http://', 'https://')):
-            self.send_response(400)
-            self.send_header('Access-Control-Allow-Origin', '*')
-            self.end_headers()
-            return
-        try:
-            req = Request(u, headers={'User-Agent': 'TallinnGTFS/1.0'})
-            with urlopen(req, timeout=10) as r:
-                body = r.read()
-                self.send_response(r.status)
-                self.send_header('Access-Control-Allow-Origin', '*')
-                self.send_header('Content-Type', r.headers.get('Content-Type', 'text/plain; charset=utf-8'))
-                self.end_headers()
-                self.wfile.write(body)
-        except Exception:
-            self.send_response(502)
-            self.send_header('Access-Control-Allow-Origin', '*')
-            self.end_headers()
-
-
-if __name__ == '__main__':
-    ThreadingHTTPServer(('127.0.0.1', 8080), Proxy).serve_forever()
-            
             // Обновление обратного отсчёта в карточке остановки раз в 30 секунд
             setInterval(() => {
                 if (state.selectedStopIdx !== null) renderStopContent();
