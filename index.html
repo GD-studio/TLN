@@ -3295,32 +3295,6 @@ if __name__ == '__main__':
             bindEvents();
             state.animFrameId = requestAnimationFrame(vehicleAnimLoop);
 
-			if ('serviceWorker' in navigator) {
-				navigator.serviceWorker.register('./sw.js').catch(() => {});
-			}
-			const cached = await loadGtfsFromIDB();
-			if (cached && cached.stops && cached.stops.length > 0) {
-				applyGtfsPayload(cached);
-				showToast(`База загружена из кэша (${cached.stops.length} ост.)`, 'success');
-			} else {
-				let loadedFromRepo = false;
-				try {
-					const res = await fetch('./tallinn.zip', { cache: 'no-store' });
-					if (res.ok) {
-						const buf = await res.arrayBuffer();
-						const head = new Uint8Array(buf, 0, 4);
-						if (head[0] === 0x50 && head[1] === 0x4B) {
-							await parseGtfsArchive(buf, 'tallinn.zip');
-							loadedFromRepo = true;
-						}
-					}
-				} catch {}
-				if (!loadedFromRepo) {
-					openWelcomeModal();
-				}
-			}
-
-            
             // Проверка кэша IndexedDB (TallinnGTFS_DB)
             const cached = await loadGtfsFromIDB();
             if (cached && cached.stops && cached.stops.length > 0) {
